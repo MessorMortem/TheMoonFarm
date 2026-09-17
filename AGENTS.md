@@ -22,10 +22,10 @@ The code is C++ for Arduino on ESP32. RAM is still a constrained embedded resour
 hot paths.
 
 The current control surface is a request/response serial protocol (see `docs/serial-api.md`), implemented by
-`SerialCommandController`. **This protocol is deprecated.** It is a legacy debug/bring-up interface carried over from
-earlier hardware iterations of this project. The intended long-term interface is a network API exposed by the ESP32
-for a future companion application; that network API does not exist yet and is planned future work. See "Serial API
-Status (Deprecated)" below for what this means for ongoing tasks.
+`SerialCommandController`. **This protocol is deprecated** — it exists only for manual/debug use. The intended
+long-term interface is a network API exposed by the ESP32 for a future companion application; that network API does
+not exist yet and is planned future work. See "Serial API Status (Deprecated)" below for what this means for ongoing
+tasks.
 
 ## Build And Verify
 
@@ -46,11 +46,9 @@ the relevant documentation in the same task. Keep `AGENTS.md` and feature-specif
 `docs/serial-api.md`) aligned with the current implementation so future agents and tools can rely on them.
 
 **Pin/wiring changes are part of this rule.** `src/app/BoardConfig.h` and the KiCad hardware project
-(`hardware/TheMoonFarm-KiCad/`) are separate artifacts that can silently drift apart — this already happened once
-(`CLOCK_RST` was wired to the wrong GPIO in the schematic). Any change to a `BoardConfig.h` pin constant or to a
-schematic net's GPIO assignment must be cross-checked against the other side and reflected in `docs/pinout.md` in the
-same task. Do not leave `docs/pinout.md` stale, and do not mark a row "verified" without actually checking both
-sides.
+(`hardware/TheMoonFarm-KiCad/`) are separate artifacts and must be kept in sync. Any change to a `BoardConfig.h` pin
+constant or to a schematic net's GPIO assignment must be cross-checked against the other side and reflected in
+`docs/pinout.md` in the same task.
 
 ## Directory Map
 
@@ -64,13 +62,12 @@ sides.
 - `src/ui/screens/`: concrete UI screens.
 - `lib/`: PlatformIO's project-local library slot, currently empty (just the default README). Actual library
   dependencies are declared in `platformio.ini` under `lib_deps` and fetched by PlatformIO into `.pio/libdeps/`
-  (build cache, not source-controlled). Do not vendor library source into this repo — stale vendored copies and
-  duplicate legacy library folders were previously removed from the project root for this reason.
+  (build cache, not source-controlled). Do not vendor library source into this repo.
 - `hardware/TheMoonFarm-KiCad/`: the board's KiCad schematic/PCB/footprints/3D models. See its own `.gitignore` for
   what's intentionally excluded (KiCad's own backup/history mechanisms, editor cache files, per-user project-local
   settings).
-- `docs/pinout.md`: single source of truth for ESP32 GPIO assignments, cross-checked between `BoardConfig.h` and the
-  KiCad schematic. Some rows are marked open pending physical/human confirmation — don't treat those as settled.
+- `docs/pinout.md`: single source of truth for ESP32 GPIO assignments, matched between `BoardConfig.h` and the
+  KiCad schematic.
 
 ## Runtime Flow
 
@@ -145,13 +142,8 @@ Current behavior:
 
 Important relay detail:
 
-- `relayLevel_(true)` returns `LOW`,
-- `relayLevel_(false)` returns `HIGH`.
-
-⚠️ **This contradicts the current `BoardConfig.h` values** (`relayOnLevel = HIGH`, `relayOffLevel = LOW`, which makes
-`relayLevel_(true)` actually return `HIGH`). One of the two is stale and this has not been resolved yet — see the
-open item in `docs/pinout.md`'s Relays section. Do not trust either description blindly; read the live
-`BoardConfig.h` value and confirm the physical behavior before relying on relay polarity.
+- `relayLevel_(true)` returns `HIGH`,
+- `relayLevel_(false)` returns `LOW`.
 
 Fan PWM:
 
@@ -398,9 +390,7 @@ Guidelines:
 `SerialCommandController` (`src/app/SerialCommandController.*`) and `docs/serial-api.md` implement the text-based
 request/response serial protocol described there. **This protocol is deprecated.**
 
-- It exists only as a legacy debug/bring-up interface. This project originally targeted an Arduino Mega with a
-  planned Mega<->ESP32 serial integration; the hardware was later redesigned to be ESP32-only, but a serial text
-  protocol survived as a convenient manual/debug interface.
+- It exists only as a manual/debug interface, not a product-facing control surface.
 - The intended long-term control interface is a **network API** exposed by the ESP32 (over Wi-Fi), to be consumed by
   a future companion application. This network API does not exist yet and is planned future work; process and test
   coverage for it are also expected to be introduced later.
@@ -408,9 +398,7 @@ request/response serial protocol described there. **This protocol is deprecated.
   functional for debugging are fine.
 - When the network API is designed and implemented, fully removing the serial protocol must be an explicit, tracked
   step of that work: delete `SerialCommandController.{h,cpp}`, remove `serialController` wiring from `main.cpp`, and
-  delete `docs/serial-api.md`. Do not let it linger as unused legacy code once the network API replaces it — this
-  project has already accumulated and cleaned up one generation of hardware-transition cruft (see "Directory Map"
-  note on `lib/`) and should not repeat that pattern with the serial interface.
+  delete `docs/serial-api.md`. Do not let it linger as unused code once the network API replaces it.
 
 ## Current Domain Design Intent
 
