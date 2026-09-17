@@ -205,9 +205,15 @@ Humidifier safety interlock:
 
 Error timestamp semantics:
 
-- `ErrorLogState::Entry::lastSeenAt` is currently used as the **first-detected timestamp** for a given code in current
-  implementation.
+- `ErrorLogState::Entry::lastSeenAt` is the **first-detected timestamp** for a given code, in Unix epoch seconds from
+  `TimeLib`'s `now()` (wall-clock time, seeded from the external RTC at boot or via the TimeSet screen) — not
+  `millis()`/device uptime. `setDiagnosticErrorState_()` reads `now()` directly when it creates a new entry; the
+  `now` (millis) passed around `FarmController`'s diagnostic methods is only for the internal elapsed-time state
+  machines (warmup/observation windows, out-of-range delays, no-RPM delay) and never flows into `lastSeenAt`.
 - Re-activating an existing error (`present: false -> true`) does not overwrite this timestamp.
+- If the RTC was never synced (no RTC present, or the user never set the time), `now()` still returns a monotonically
+  increasing value from an arbitrary starting point, so ordering/"oldest entry" logic keeps working, but the value is
+  not a meaningful real-world date until the clock is actually set.
 
 ## Testing Mode Override
 
@@ -413,7 +419,9 @@ before changing icon/symbol logic.
 
 `ErrorLogScreen`:
 
-- line 1: present/not-present status and last seen time.
+- line 1: present/not-present status and the first-detected time of day + date (`HH:MM DD.MM`, decoded from
+  `lastSeenAt` via `breakTime()`) — title ("ERROR MEMORY") only shows in the empty-log state, since line 1 is needed
+  for status/time whenever an entry exists.
 - line 2: marquee text from `ErrorCode`.
 - long confirm clears all errors.
 
