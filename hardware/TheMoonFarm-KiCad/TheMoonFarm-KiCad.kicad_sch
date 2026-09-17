@@ -3883,6 +3883,10 @@
 		(uuid "007d5c08-64cd-488f-bdf7-8a96c59e666d")
 	)
 	(no_connect
+		(at 111.76 177.8)
+		(uuid "037c7985-6f88-49d7-8626-9678f7f02154")
+	)
+	(no_connect
 		(at 71.12 185.42)
 		(uuid "0cc88aac-0c05-40a3-816e-8cbd1ec0d12a")
 	)
@@ -3997,10 +4001,6 @@
 	(no_connect
 		(at 111.76 187.96)
 		(uuid "bb553344-f3b4-4bf3-a41c-5db8af924e28")
-	)
-	(no_connect
-		(at 111.76 165.1)
-		(uuid "c1ab1eb5-477a-4554-8937-1d7ffe87fc5e")
 	)
 	(no_connect
 		(at 111.76 182.88)
@@ -4261,16 +4261,6 @@
 			(type default)
 		)
 		(uuid "18b59737-7b3b-44f4-aa76-627116b4ce53")
-	)
-	(wire
-		(pts
-			(xy 127 177.8) (xy 111.76 177.8)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "1a1616f8-6f11-4812-aaa6-b77badf2a541")
 	)
 	(wire
 		(pts
@@ -5144,6 +5134,16 @@
 	)
 	(wire
 		(pts
+			(xy 111.76 165.1) (xy 127 165.1)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "be2b592a-95db-4877-bb6e-64314c10f407")
+	)
+	(wire
+		(pts
 			(xy 233.68 181.61) (xy 233.68 180.34)
 		)
 		(stroke
@@ -5923,7 +5923,7 @@
 		(uuid "bea00cad-eefa-43cd-9baa-9253a71c792d")
 	)
 	(label "CLOCK_RST"
-		(at 127 177.8 0)
+		(at 127 165.1 0)
 		(effects
 			(font
 				(size 1.27 1.27)
