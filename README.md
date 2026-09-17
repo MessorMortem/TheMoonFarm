@@ -5,8 +5,9 @@ sensors, PWM intake/exhaust fans with tach feedback, pump/humidifier/lamp relays
 an external DS1302 real-time clock.
 
 A serial text protocol is available for manual/debug use but is **deprecated**. The planned long-term control surface
-is a network API (REST or, preferably, sockets) that the ESP32 will expose over Wi-Fi for a separate companion
-app — an Electron app or web app, not hosted on the device itself (not built yet).
+is a WebSocket network API over Wi-Fi, for a separate companion app (Electron or web) not hosted on the device
+itself. Wi-Fi provisioning (captive portal, resettable from the device UI) and a minimal WebSocket health-check
+endpoint exist now — the real control/telemetry protocol is still to come.
 
 ## Repo layout
 

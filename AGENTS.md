@@ -58,6 +58,7 @@ constant or to a schematic net's GPIO assignment must be cross-checked against t
   debug interface (see "Serial API Status (Deprecated)").
 - `src/domain/`: hardware-facing controller (`FarmController`).
 - `src/core/`: button handling and adjustment repeat helpers.
+- `src/net/`: Wi-Fi provisioning and the network API server (see "Network API").
 - `src/ui/`: screen base class, LCD renderer, UI navigation/router, icons.
 - `src/ui/screens/`: concrete UI screens.
 - `lib/`: PlatformIO's project-local library slot, currently empty (just the default README). Actual library
@@ -473,9 +474,10 @@ before changing icon/symbol logic.
 request/response serial protocol described there. **This protocol is deprecated.**
 
 - It exists only as a manual/debug interface, not a product-facing control surface.
-- The intended long-term control interface is a **network API** exposed by the ESP32 over Wi-Fi — REST or, preferably,
-  a socket-based protocol (e.g. WebSocket) for the always-on control/telemetry link. This network API does not exist
-  yet and is planned future work; process and test coverage for it are also expected to be introduced later.
+- The intended long-term control interface is a **network API** exposed by the ESP32 over Wi-Fi (WebSocket). Wi-Fi
+  provisioning and a minimal WebSocket health-check endpoint exist now (see "Network API" below), but the real
+  control/telemetry protocol equivalent to `READ`/`WRITE` does not exist yet — that's still planned future work.
+  Process and test coverage for it are also expected to be introduced later.
 - The control UI for this API is a separate client application (e.g. an Electron app or a web app) that talks to the
   ESP32 over the local network — it does not run on the device itself. This is in addition to, not a replacement for,
   the on-device LCD/button UI (`src/ui/`). See "Concurrent Control Surfaces" above for how the two coexist.
@@ -489,6 +491,31 @@ request/response serial protocol described there. **This protocol is deprecated.
 - When the network API is designed and implemented, fully removing the command/response protocol must be an explicit,
   tracked step of that work: delete `SerialCommandController.{h,cpp}`, remove `serialController` wiring from
   `main.cpp`, and delete `docs/serial-api.md`. Do not let it linger as unused code once the network API replaces it.
+
+## Network API
+
+`src/net/` has two pieces, both currently at "first milestone" scope — proving the transport works end-to-end, not
+the real control/telemetry protocol yet:
+
+- `WifiProvisioning` wraps `WiFiManager` for credential storage and captive-portal setup. **It must be run in
+  non-blocking mode** (`setConfigPortalBlocking(false)` + calling `wifiManager_.process()` every `loop()` tick, via
+  `WifiProvisioning::process()`). `WiFiManager`'s default `autoConnect()` blocks the whole sketch while its portal is
+  up, which would stop `FarmController`/`UI` — relays, fans, climate diagnostics — for as long as Wi-Fi is
+  unconfigured. That is unacceptable for a physical grow-box controller: local operation must never depend on Wi-Fi
+  being set up, matching "Concurrent Control Surfaces" above. Do not switch this back to blocking mode.
+  - `resetAndRestart()` clears saved credentials and restarts the device, so it comes back up in portal mode. This is
+    wired to `WifiSettingsScreen`'s long-press-confirm (`src/ui/screens/settings/WifiSettingsScreen.*`), following the
+    same "view state + one destructive long-press action" shape as `ErrorLogScreen`.
+  - No credentials or connection state are persisted through `EepromStorage`/`AppState` — `WiFiManager` manages its
+    own storage. `WifiSettingsScreen` reads status directly from a `WifiProvisioning&` reference passed into its
+    constructor (the first screen with a dependency beyond `FarmState`/`UiState`) rather than through `AppState`,
+    since no other screen needs Wi-Fi status yet.
+- `NetworkApiServer` wraps `ESPAsyncWebServer` + `AsyncWebSocket` on `/ws`, started once `WifiProvisioning` reports a
+  station-mode connection (not served during AP/portal mode). Current protocol is intentionally trivial: a greeting
+  text frame on connect, and a `"PONG"` reply to a `"PING"` text frame — nothing else. Extend this only when actually
+  designing the real control/telemetry protocol; don't grow it piecemeal.
+- `main.cpp`'s `serviceNetwork()` ties the two together: pumps `wifiProvisioning.process()` every loop, and starts
+  `networkApiServer` exactly once on the absent-to-connected transition (tracked via a local `wasConnected` flag).
 
 ## Current Domain Design Intent
 

@@ -16,6 +16,7 @@ namespace {
     const char SETTINGS_ITEM_5[] PROGMEM = "\x07 Manual";
     const char SETTINGS_ITEM_6[] PROGMEM = "! Error Log";
     const char SETTINGS_ITEM_7[] PROGMEM = "  Testing";
+    const char SETTINGS_ITEM_8[] PROGMEM = "W Wi-Fi";
 
     const char* const SETTINGS_ITEMS[] PROGMEM = {
         SETTINGS_ITEM_0,
@@ -26,6 +27,7 @@ namespace {
         SETTINGS_ITEM_5,
         SETTINGS_ITEM_6,
         SETTINGS_ITEM_7,
+        SETTINGS_ITEM_8,
     };
 
     constexpr uint8_t SETTINGS_ITEM_COUNT = sizeof(SETTINGS_ITEMS) / sizeof(SETTINGS_ITEMS[0]);
@@ -81,6 +83,9 @@ void SettingsScreen::onConfirmClick() {
             break;
         case 7:
             requestScreen(ScreenId::Testing);
+            break;
+        case 8:
+            requestScreen(ScreenId::WifiSettings);
             break;
         default:
             break;

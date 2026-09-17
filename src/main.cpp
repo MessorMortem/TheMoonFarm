@@ -20,7 +20,10 @@
 #include "ui/screens/settings/TimeSetScreen.h"
 #include "ui/screens/settings/TemperatureSetScreen.h"
 #include "ui/screens/settings/WateringSetScreen.h"
+#include "ui/screens/settings/WifiSettingsScreen.h"
 #include "ui/UI.h"
+#include "net/WifiProvisioning.h"
+#include "net/NetworkApiServer.h"
 
 
 Buttons btn;
@@ -41,6 +44,9 @@ TemperatureSetScreen temperatureSetScreen(renderer, appState.farm, appState.ui);
 WateringSetScreen wateringSetScreen(renderer, appState.farm, appState.ui);
 ManualFanSetScreen manualFanSetScreen(renderer, appState.farm, appState.ui);
 ErrorLogScreen errorLogScreen(renderer, appState.farm, appState.ui);
+WifiProvisioning wifiProvisioning;
+NetworkApiServer networkApiServer;
+WifiSettingsScreen wifiSettingsScreen(renderer, appState.farm, appState.ui, wifiProvisioning);
 UI ui(
     renderer,
     appState.farm,
@@ -55,7 +61,8 @@ UI ui(
     temperatureSetScreen,
     wateringSetScreen,
     manualFanSetScreen,
-    errorLogScreen
+    errorLogScreen,
+    wifiSettingsScreen
 );
 
 bool tryGetActionFromPin(uint8_t pin, UI::UiAction& action) {
@@ -149,6 +156,21 @@ void runClockStartupProbe() {
     }
 }
 
+void serviceNetwork() {
+    wifiProvisioning.process();
+
+    static bool wasConnected = false;
+    const bool isConnected = wifiProvisioning.isConnected();
+    if (isConnected && !wasConnected) {
+        networkApiServer.init();
+    }
+    wasConnected = isConnected;
+
+    if (isConnected) {
+        networkApiServer.loop();
+    }
+}
+
 void setup() {
     Serial.begin(115200);
     Serial.setDebugOutput(false);
@@ -159,6 +181,7 @@ void setup() {
     eepromStorage.init();
     farmController.init();
     serialController.init();
+    wifiProvisioning.init();
 
     setupButtons();
     ui.init();
@@ -170,4 +193,5 @@ void loop() {
     farmController.loop();
     ui.loop();
     eepromStorage.sync();
+    serviceNetwork();
 }
