@@ -61,7 +61,7 @@ void EepromStorage::flush() {
 uint32_t EepromStorage::checksum_(const PersistedPayload& payload) {
     const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&payload);
     uint32_t hash = 2166136261UL;
-    for (uint16_t i = 0; i < sizeof(PersistedPayload); ++i) {
+    for (size_t i = 0; i < sizeof(PersistedPayload); ++i) {
         hash ^= bytes[i];
         hash *= 16777619UL;
     }
