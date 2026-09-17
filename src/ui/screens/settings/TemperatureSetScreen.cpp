@@ -61,10 +61,16 @@ void TemperatureSetScreen::render() {
 }
 
 void TemperatureSetScreen::onUpPress() {
+    if (selectedField_ == Field::Enabled) {
+        return;
+    }
     repeat_.start(-1);
 }
 
 void TemperatureSetScreen::onDownPress() {
+    if (selectedField_ == Field::Enabled) {
+        return;
+    }
     repeat_.start(1);
 }
 

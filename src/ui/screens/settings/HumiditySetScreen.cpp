@@ -66,10 +66,16 @@ void HumiditySetScreen::render() {
 }
 
 void HumiditySetScreen::onUpPress() {
+    if (selectedField_ == Field::Enabled) {
+        return;
+    }
     repeat_.start(-1);
 }
 
 void HumiditySetScreen::onDownPress() {
+    if (selectedField_ == Field::Enabled) {
+        return;
+    }
     repeat_.start(1);
 }
 

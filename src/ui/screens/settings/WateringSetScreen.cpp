@@ -50,10 +50,16 @@ void WateringSetScreen::render() {
 }
 
 void WateringSetScreen::onUpPress() {
+    if (selectedField_ == Field::Enabled) {
+        return;
+    }
     repeat_.start(-1);
 }
 
 void WateringSetScreen::onDownPress() {
+    if (selectedField_ == Field::Enabled) {
+        return;
+    }
     repeat_.start(1);
 }
 

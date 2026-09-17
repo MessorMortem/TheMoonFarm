@@ -29,9 +29,8 @@ void ErrorLogScreen::tick() {
 }
 
 void ErrorLogScreen::render() {
-    renderer.printCentered(0, 0, 16, "ERROR MEMORY");
-
     if (farm.errorLog.count == 0) {
+        renderer.printCentered(0, 0, 16, "ERROR MEMORY");
         renderer.printCentered(0, 1, 16, "NO ERRORS");
         return;
     }
