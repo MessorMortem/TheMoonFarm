@@ -372,6 +372,13 @@ Guidelines:
 - use character code `8` where the LCD library maps it to custom slot `0`; some existing strings rely on this (usage of
   0 will terminate string and add overcomplication for custom symbol printing, that's why such aproach is being used).
 
+**Be careful when touching the LCD UI (`src/ui/`).** Its layout, icons, and screen flow are deliberately designed and
+already work well — don't simplify or drop visual elements as a side effect of an unrelated refactor. The 8-slot
+limit in particular has already produced non-obvious, intentional workarounds (per-page symbol reloads, slot reuse,
+the character-8 trick above); treat that kind of code as a deliberate constraint workaround, not accidental
+complexity to "clean up," and re-verify on real hardware (or at minimum reason through the slot budget per screen)
+before changing icon/symbol logic.
+
 ## Screen-Specific Notes
 
 `MainScreen`:
