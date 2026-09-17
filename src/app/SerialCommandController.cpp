@@ -474,7 +474,7 @@ void SerialCommandController::printReadErrors_() const {
 
         Serial.print(F("error["));
         Serial.print(index);
-        Serial.print(F("].last_seen_ms="));
+        Serial.print(F("].last_seen_unix="));
         Serial.println(entry.lastSeenAt);
 
         Serial.print(F("error["));

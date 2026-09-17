@@ -1,4 +1,7 @@
 #include "ui/screens/settings/ErrorLogScreen.h"
+
+#include <TimeLib.h>
+
 #include "app/ErrorLog.h"
 
 namespace {
@@ -38,7 +41,17 @@ void ErrorLogScreen::render() {
     const uint8_t index = nthNewestIndex_(farm.errorLog, viewOffset_);
     const ErrorLogState::Entry& entry = farm.errorLog.entries[index];
 
-    renderer.print(0, 0, "ST:%c TS:%06lu  ", entry.present ? 'P' : 'N', (entry.lastSeenAt / 1000UL) % 1000000UL);
+    tmElements_t detectedAt{};
+    breakTime(static_cast<time_t>(entry.lastSeenAt), detectedAt);
+    renderer.print(
+        0, 0,
+        "ST:%c %02u:%02u %02u.%02u",
+        entry.present ? 'P' : 'N',
+        detectedAt.Hour,
+        detectedAt.Minute,
+        detectedAt.Day,
+        detectedAt.Month
+    );
 
     char message[48];
     errorCodeToText(entry.code, message, sizeof(message));

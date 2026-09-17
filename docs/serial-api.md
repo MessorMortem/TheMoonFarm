@@ -169,10 +169,13 @@ Starts with `OK READ ERRORS`, then:
 - for each `i in [0..N-1]`:
   - `error[i].code=<uint8>` (`1..9` currently, `0` is reserved for `None`)
   - `error[i].present=<bool01>` (`0|1`)
-  - `error[i].last_seen_ms=<uint32>`
+  - `error[i].last_seen_unix=<uint32>` (Unix epoch seconds, from the device's real-time clock)
   - `error[i].text=<ascii_string>` (human-readable, may contain spaces)
 
-Current implementation note: `last_seen_ms` is preserved as the first-detected timestamp for that error code entry and is not overwritten when `present` toggles back to `1`.
+`last_seen_unix` is the first-detected timestamp for that error code entry; it is not overwritten when `present`
+toggles back to `1`. It reflects wall-clock time (seeded from the external RTC at boot, or by `WRITE SETTINGS`/the
+TimeSet screen), not device uptime — if the clock was never set, it falls back to counting up from an arbitrary
+starting point and should not be treated as a real date.
 
 Ends with `END`.
 
