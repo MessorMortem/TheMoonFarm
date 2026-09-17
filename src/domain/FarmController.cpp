@@ -4,6 +4,7 @@
 #include "app/ErrorLog.h"
 
 namespace {
+    portMUX_TYPE fanPulseMux = portMUX_INITIALIZER_UNLOCKED;
     volatile uint32_t intakeFanPulseCount = 0;
     volatile uint32_t exhaustFanPulseCount = 0;
 
@@ -45,6 +46,7 @@ void FarmController::loop() {
     const unsigned long now = millis();
     updateSensors_(now);
     updateActuators_();
+    updateFanControlMode_();
     updateFans_(now);
     runDiagnostics_(now);
 }
@@ -146,16 +148,10 @@ void FarmController::updateSoilSensor_(const unsigned long now) {
 
 void FarmController::updateActuators_() {
     const RelayState& sourceRelays = farm.testingControl.modeEnabled ? farm.testingControl.relays : farm.relays;
-    const bool hasBlockingHumidifierError =
-        isErrorPresent(farm.errorLog, ErrorCode::DhtIntakeReadFailed) ||
-        isErrorPresent(farm.errorLog, ErrorCode::DhtPlantReadFailed) ||
-        isErrorPresent(farm.errorLog, ErrorCode::DhtIntakeImplausible) ||
-        isErrorPresent(farm.errorLog, ErrorCode::DhtPlantImplausible) ||
-        isErrorPresent(farm.errorLog, ErrorCode::HumidifierUnderperformance);
 
     bool humidifierEnabled = sourceRelays.humidifierEnabled;
     if (!farm.testingControl.modeEnabled) {
-        if (!farm.climateTargets.humidityControlEnabled || hasBlockingHumidifierError) {
+        if (!farm.climateTargets.humidityControlEnabled || hasBlockingHumidifierError(farm.errorLog)) {
             humidifierEnabled = false;
         }
     }
@@ -163,6 +159,16 @@ void FarmController::updateActuators_() {
     digitalWrite(BoardConfig::pumpRelayPin, relayLevel_(sourceRelays.pumpEnabled));
     digitalWrite(BoardConfig::humidifierRelayPin, relayLevel_(humidifierEnabled));
     digitalWrite(BoardConfig::lampRelayPin, relayLevel_(sourceRelays.lampEnabled));
+}
+
+void FarmController::updateFanControlMode_() {
+    if (farm.climateTargets.temperatureControlEnabled) {
+        // Algorithmic temperature-driven fan duty is not implemented yet; farm.fanStatus.*Duty is left as-is.
+        return;
+    }
+
+    farm.fanStatus.intakeDuty = farm.manualFan.intakeDuty;
+    farm.fanStatus.exhaustDuty = farm.manualFan.exhaustDuty;
 }
 
 void FarmController::updateFans_(const unsigned long now) {
@@ -180,12 +186,12 @@ void FarmController::updateFans_(const unsigned long now) {
     uint32_t intakePulses = 0;
     uint32_t exhaustPulses = 0;
 
-    noInterrupts();
+    portENTER_CRITICAL(&fanPulseMux);
     intakePulses = intakeFanPulseCount;
     exhaustPulses = exhaustFanPulseCount;
     intakeFanPulseCount = 0;
     exhaustFanPulseCount = 0;
-    interrupts();
+    portEXIT_CRITICAL(&fanPulseMux);
 
     farm.fanStatus.intakeRpm = static_cast<uint16_t>((intakePulses * 60UL) / BoardConfig::fanPulsesPerRevolution);
     farm.fanStatus.exhaustRpm = static_cast<uint16_t>((exhaustPulses * 60UL) / BoardConfig::fanPulsesPerRevolution);
@@ -502,12 +508,16 @@ bool FarmController::isHumidityRisingExpected_(const float humidityPercent) {
     return humidityPercent < humidifierNoRiseSkipThresholdPercent;
 }
 
-void FarmController::handleIntakeTachInterrupt_() {
+void IRAM_ATTR FarmController::handleIntakeTachInterrupt_() {
+    portENTER_CRITICAL_ISR(&fanPulseMux);
     intakeFanPulseCount++;
+    portEXIT_CRITICAL_ISR(&fanPulseMux);
 }
 
-void FarmController::handleExhaustTachInterrupt_() {
+void IRAM_ATTR FarmController::handleExhaustTachInterrupt_() {
+    portENTER_CRITICAL_ISR(&fanPulseMux);
     exhaustFanPulseCount++;
+    portEXIT_CRITICAL_ISR(&fanPulseMux);
 }
 
 uint32_t FarmController::pwmTicksFromDuty_(uint8_t dutyPercent) {

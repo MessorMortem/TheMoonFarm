@@ -33,6 +33,7 @@ private:
     void updateSensors_(unsigned long now);
     void updateSoilSensor_(unsigned long now);
     void updateActuators_();
+    void updateFanControlMode_();
     void updateFans_(unsigned long now);
     void runDiagnostics_(unsigned long now);
     void updateSensorDiagnostics_(unsigned long now);
@@ -52,8 +53,8 @@ private:
     unsigned long soilSensorPollIntervalMs_() const;
     unsigned long soilSensorDryTriggerDelayMs_() const;
     static float soilMoisturePercentFromRaw_(uint16_t raw);
-    static void handleIntakeTachInterrupt_();
-    static void handleExhaustTachInterrupt_();
+    static void IRAM_ATTR handleIntakeTachInterrupt_();
+    static void IRAM_ATTR handleExhaustTachInterrupt_();
     static uint32_t pwmTicksFromDuty_(uint8_t dutyPercent);
     static void setIntakeFanDuty_(uint8_t dutyPercent);
     static void setExhaustFanDuty_(uint8_t dutyPercent);
