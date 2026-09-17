@@ -5632,7 +5632,7 @@
 		)
 		(uuid "2207da69-554a-42d5-9a3a-d824d35e5c48")
 	)
-	(label "ESP32_TACHO_FAN_1_EXHAUST"
+	(label "ESP32_TACHO_FAN_1_INTAKE"
 		(at 54.61 100.33 270)
 		(effects
 			(font
@@ -5752,7 +5752,7 @@
 		)
 		(uuid "6bdbb327-5e2f-4015-9c88-c45e735db679")
 	)
-	(label "ESP32_PWM_FAN_2_INTAKE"
+	(label "ESP32_PWM_FAN_2_EXHAUST"
 		(at 34.29 100.33 270)
 		(effects
 			(font
@@ -5792,7 +5792,7 @@
 		)
 		(uuid "90613097-5a7d-4de7-99e9-66e696c72a1d")
 	)
-	(label "ESP32_TACHO_FAN_1_EXHAUST"
+	(label "ESP32_TACHO_FAN_1_INTAKE"
 		(at 54.61 177.8 180)
 		(effects
 			(font
@@ -5942,7 +5942,7 @@
 		)
 		(uuid "c0ba894e-abc4-4610-aef6-f4aa6ad26291")
 	)
-	(label "ESP32_PWM_FAN_2_INTAKE"
+	(label "ESP32_PWM_FAN_2_EXHAUST"
 		(at 54.61 167.64 180)
 		(effects
 			(font

@@ -36,20 +36,23 @@ before either side is "corrected." Until resolved, don't trust either descriptio
 | GPIO | `BoardConfig` constant | Schematic net | Status |
 |------|-------------------------|----------------|--------|
 | 4    | `fanIntakePwmPin`   | `ESP32_PWM_FAN_1_INTAKE`   | ✅ |
-| 13   | `fanIntakeTachPin`  | `ESP32_TACHO_FAN_1_EXHAUST`| ✅ GPIO verified, ⚠️ net label text says "EXHAUST" — inconsistent with the PWM net on the same physical connector (`FAN_1` = intake per firmware and per its own PWM label). Cosmetic schematic labeling bug, not a wiring bug (GPIO numbers per fan channel are self-consistent). Pending fix. |
-| 27   | `fanExhaustPwmPin`  | `ESP32_PWM_FAN_2_INTAKE`   | ✅ GPIO verified, ⚠️ net label text says "INTAKE" — same inconsistency, mirrored. Pending fix. |
+| 13   | `fanIntakeTachPin`  | `ESP32_TACHO_FAN_1_INTAKE` | ✅ |
+| 27   | `fanExhaustPwmPin`  | `ESP32_PWM_FAN_2_EXHAUST`  | ✅ |
 | 14   | `fanExhaustTachPin` | `ESP32_TACHO_FAN_2_EXHAUST`| ✅ |
+
+Fixed: the `FAN_1` tach net and the `FAN_2` PWM net previously had inconsistent intake/exhaust text (self-contradicting
+the other net on the same physical connector) even though the GPIO wiring was already correct and functionally
+verified. Net label text corrected to match; no GPIO/wiring change was needed.
 
 ## DHT sensors
 
 | GPIO | `BoardConfig` constant | Schematic net | Status |
 |------|-------------------------|----------------|--------|
-| 25   | `dhtPlantPin`   | `DHT_2` | ✅ GPIO verified |
-| 26   | `dhtIntakePin`  | `DHT_1` | ✅ GPIO verified |
+| 25   | `dhtPlantPin`   | `DHT_2` | ✅ |
+| 26   | `dhtIntakePin`  | `DHT_1` | ✅ |
 
-⚠️ **Open: physical placement.** Net names don't say which physical sensor module is mounted where. Needs
-confirmation that the DHT wired to GPIO26 is the one physically in the intake duct, and the one on GPIO25 is the one
-in the plant zone.
+Confirmed working as-is on the current board/firmware (project owner confirmation), i.e. the DHT wired to GPIO26 is
+physically in the intake duct and the one on GPIO25 is in the plant zone.
 
 ## Soil moisture sensor (`hardware/TheMoonFarm-KiCad/soil_sensor_power_control.kicad_sch`)
 
@@ -70,17 +73,13 @@ in the plant zone.
 
 | GPIO | `BoardConfig` constant | Schematic net | Status |
 |------|-------------------------|----------------|--------|
-| 34   | `btnConfirmPin` | `BTN_2` (candidate) | ⚠️ open |
-| 35   | `btnCancelPin`  | `BTN_4` (candidate) | ⚠️ open |
-| 36   | `btnDownPin`    | `BTN_3` (candidate) | ⚠️ open |
-| 39   | `btnUpPin`      | `BTN_1` (candidate) | ⚠️ open |
+| 34   | `btnConfirmPin` | `BTN_2` | ✅ |
+| 35   | `btnCancelPin`  | `BTN_4` | ✅ |
+| 36   | `btnDownPin`    | `BTN_3` | ✅ |
+| 39   | `btnUpPin`      | `BTN_1` | ✅ |
 
-GPIO set `{34, 35, 36, 39}` matches `BoardConfig.h` exactly, and these are input-only ESP32 pins without internal
-pull-ups (see `AGENTS.md`). The schematic only numbers the header pins `BTN_1`..`BTN_4`; it doesn't say which
-physical button (by position/wire color on the actual board) each one is. The "candidate" mapping above is only the
-schematic's own numeric order lined up with firmware's role order — **not yet confirmed**. Confirm against the
-physical board (the deleted Mega-era prototype used wire-color names ORG/BRN/GRN/PUR, which may still apply) before
-trusting it.
+Confirmed working as-is on the current board/firmware (project owner confirmation) — the schematic's own `BTN_1`..
+`BTN_4` numbering lines up correctly with `BoardConfig.h`'s role assignment.
 
 ## Not GPIO pins (board-level constants, not part of this cross-check)
 
