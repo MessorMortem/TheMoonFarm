@@ -51,22 +51,35 @@ void ScreenRenderer::tickMarquee(Marquee& marquee, const char* text, const uint8
 }
 
 void ScreenRenderer::init() {
-    // Run the real init here, same as always. But don't trust a single post-init probe to mean "confirmed
-    // working" - a false-positive ack (PCF8574 already responding while the HD44780/level-shifter rail is
-    // still settling from the same power event that may have just reset the ESP32) would otherwise mark
-    // displayPresent_ true immediately, and pollDisplayHealth() only ever (re-)confirms on a
-    // false-to-true transition - so a lucky-but-wrong ack here would skip that check for the rest of the
-    // boot. Always start "unconfirmed" and let pollDisplayHealth() be the single source of truth for
-    // display health, even right at boot.
     lcd.begin(&wire_);
     lcd.display();
     lcd.backlight();
     lcd.clear();
 
-    displayPresent_ = false;
+    // Confirm presence synchronously, here, before any screen content is drawn - using the same
+    // consecutive-successful-polls confidence check pollDisplayHealth() uses at runtime. This avoids a
+    // false-positive ack (PCF8574 already responding while the HD44780/level-shifter rail is still settling
+    // from the same power event that may have just reset the ESP32) marking displayPresent_ true from a
+    // single lucky probe. Doing this blocking check here, before setup() finishes, means the common case
+    // (display was actually fine at boot) never needs a later, visible re-clear once real content is
+    // already showing - if it's genuinely absent, this loop exits early and pollDisplayHealth() picks it up
+    // later in UI::loop(), same as any other recovery.
+    bool confirmed = true;
+    for (uint8_t i = 0; i < DISPLAY_PRESENT_CONFIRM_COUNT; ++i) {
+        if (i > 0) {
+            delay(DISPLAY_HEALTH_CHECK_INTERVAL_MS);
+        }
+        if (!probeDisplayPresent_()) {
+            confirmed = false;
+            break;
+        }
+    }
+    displayPresent_ = confirmed;
+
     lastDisplayCheckAt_ = millis();
     displayConsecutiveAcks_ = 0;
-    Serial.println(F("DISPLAY INIT, deferring confirmation to health poll"));
+    Serial.print(F("DISPLAY INIT, confirmed present="));
+    Serial.println(displayPresent_ ? 1 : 0);
 
     memset(currentScreen, ' ', sizeof(currentScreen));
     memset(pendingScreen, ' ', sizeof(pendingScreen));
