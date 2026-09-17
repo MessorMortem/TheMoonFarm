@@ -230,6 +230,7 @@ Persisted payload:
 - light schedule,
 - climate targets,
 - watering settings,
+- soil moisture settings,
 - manual fan settings,
 - error log.
 
