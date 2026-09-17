@@ -378,24 +378,20 @@ Display power-loss recovery:
   transition it does **not** trust a single ack: on this board the display sits behind a level shifter
   (`hardware/TheMoonFarm-KiCad/level_shifter_5_3_3.kicad_sch`) whose own rail is also ramping up when external power
   is applied, so the I2C expander (PCF8574) can start acking - or ack intermittently - before the HD44780 controller
-  behind it is actually able to receive commands reliably. Isolated nacks are tolerated
-  (`DISPLAY_ABSENT_DEBOUNCE_COUNT` consecutive nacks before the settle window resets).
-- On the first ack seen (past that nack-debounce), it runs `lcd.begin()/display()/backlight()` **exactly once**, not
-  repeatedly - confirmed on real hardware that a single (re)init already lands correctly once ack is genuinely
-  regained, and `lcd.begin()` physically clears the display each time it runs, so repeating it on every poll for the
-  whole settle window was visibly disruptive (a blink per second) for no benefit. After that one init, it just waits
-  for ack to hold continuously for `DISPLAY_SETTLE_MS` (5s default) without touching the display again, then
-  invalidates the render buffer (custom chars in CGRAM and all DDRAM content are lost when the display loses power,
-  so a plain redraw of unchanged-looking content would otherwise be silently skipped by the diffing buffer) and
-  reports success. The caller (`UI::loop()`) must then call `loadSymbols()` and force a re-render on the current
+  behind it is actually able to receive commands reliably. It requires `DISPLAY_PRESENT_CONFIRM_COUNT` (2 default)
+  consecutive successful polls before trusting it; any nack in between resets that streak to zero.
+- Once that streak is met, it re-runs `lcd.begin()/display()/backlight()` and invalidates the render buffer (custom
+  chars in CGRAM and all DDRAM content are lost when the display loses power, so a plain redraw of unchanged-looking
+  content would otherwise be silently skipped by the diffing buffer) **in the same step**, then reports success.
+  Confirmed on real hardware that a single init attempt reliably lands correctly once ack is genuinely stable, so
+  there's no separate "init once, then wait longer before trusting it" phase - that was tried and just added latency
+  with no benefit. The caller (`UI::loop()`) must then call `loadSymbols()` and force a re-render on the current
   screen - `pollDisplayHealth` returning `true` is the signal to do that.
-- This state machine logs to `Serial` (`DISPLAY lost ack` / `DISPLAY ack regained, re-initialized once, confirming
-  stability` / `DISPLAY recovery confirmed, forcing redraw`). Real-hardware testing (see git history) found and fixed
-  two related bugs this way: `ScreenRenderer::init()` used to trust its own one-shot post-init probe, which could
-  mark the display "confirmed" on a false-positive ack and permanently skip this whole mechanism for that boot; and
-  the original "re-init on every poll" design caused needless repeated blinking. If recovery still looks wrong, check
-  the serial log first instead of guessing at new timing constants - the constants here are informed by one round of
-  real testing, not a full characterization of the hardware's power-up timing.
+- This state machine logs to `Serial` (`DISPLAY lost ack` / `DISPLAY recovery confirmed, forcing redraw`). Real
+  hardware testing (see git history) drove this design through a few iterations - a one-shot probe in `init()` that
+  could falsely mark the display confirmed and skip recovery entirely, and a "re-init on every poll while waiting"
+  version that caused needless repeated blinking - before landing on this simpler single-counter, act-once-confirmed
+  version. If recovery still looks wrong, check the serial log first instead of guessing at new timing constants.
 - This only covers a clean "was unpowered, now powered" transition via I2C ack/nack. It does not attempt I2C bus
   lockup recovery (e.g. a slave left mid-transaction with SDA held low), which would need a manual clock-out sequence
   and is a separate, harder problem.
