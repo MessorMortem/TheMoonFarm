@@ -3,9 +3,18 @@
 
 #include <Arduino.h>
 #include <LCD-I2C.h>
+#include <Wire.h>
 
 #ifndef LCD_COLS
 #define LCD_COLS 16
+#endif
+
+#ifndef DISPLAY_HEALTH_CHECK_INTERVAL_MS
+#define DISPLAY_HEALTH_CHECK_INTERVAL_MS 1000UL
+#endif
+
+#if DISPLAY_HEALTH_CHECK_INTERVAL_MS <= 0
+#error "DISPLAY_HEALTH_CHECK_INTERVAL_MS must be greater than 0"
 #endif
 
 #ifndef LCD_ROWS
@@ -55,7 +64,8 @@ public:
     static void resetMarquee(Marquee& marquee, unsigned long now = millis());
     static void tickMarquee(Marquee& marquee, const char* text, uint8_t textCapacity = LCD_COLS + 1, unsigned long now = millis());
 
-    explicit ScreenRenderer(LCD_I2C& display): lcd(display) {
+    explicit ScreenRenderer(LCD_I2C& display, TwoWire& wire, uint8_t i2cAddress)
+        : lcd(display), wire_(wire), i2cAddress_(i2cAddress) {
         memset(currentScreen, ' ', sizeof(currentScreen));
         memset(pendingScreen, ' ', sizeof(pendingScreen));
     }
@@ -63,6 +73,11 @@ public:
     void init();
 
     void update(bool force = false);
+
+    // Detects the display losing/regaining I2C ACK (e.g. it has separate power from the ESP32 and wasn't powered
+    // at boot). Call once per UI tick. Returns true exactly when the display just came back, after re-running its
+    // init sequence and invalidating the render buffer — the caller must reload symbols and force a full redraw.
+    bool pollDisplayHealth(unsigned long now);
 
     void createChar(uint8_t memory_location, uint8_t charmap[]) const;
 
@@ -85,11 +100,17 @@ private:
     void applyBlinkMask_(char* text, uint8_t textCapacity, const Blinking* blinking);
     void formatAndWrite_(uint8_t col, uint8_t row, uint8_t width, TextAlign align, const Blinking* blinking, const char* fmt, va_list args);
     void writeTextToArea_(uint8_t col, uint8_t row, uint8_t width, const char* text, TextAlign align);
+    bool probeDisplayPresent_() const;
 
     LCD_I2C& lcd;
+    TwoWire& wire_;
+    uint8_t i2cAddress_;
 
     bool hasChanges = false;
     unsigned long renderedAt = 0;
+
+    bool displayPresent_ = true;
+    unsigned long lastDisplayCheckAt_ = 0;
 
     uint8_t currentScreen[LCD_COLS*LCD_ROWS]{};
     uint8_t pendingScreen[LCD_COLS*LCD_ROWS]{};

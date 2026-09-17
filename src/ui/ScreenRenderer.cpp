@@ -51,6 +51,9 @@ void ScreenRenderer::tickMarquee(Marquee& marquee, const char* text, const uint8
 }
 
 void ScreenRenderer::init() {
+    displayPresent_ = probeDisplayPresent_();
+    lastDisplayCheckAt_ = millis();
+
     lcd.backlight();
     lcd.clear();
 
@@ -58,6 +61,37 @@ void ScreenRenderer::init() {
     memset(pendingScreen, ' ', sizeof(pendingScreen));
     hasChanges = false;
     renderedAt = 0;
+}
+
+bool ScreenRenderer::probeDisplayPresent_() const {
+    wire_.beginTransmission(i2cAddress_);
+    return wire_.endTransmission() == 0;
+}
+
+bool ScreenRenderer::pollDisplayHealth(const unsigned long now) {
+    if (now - lastDisplayCheckAt_ < DISPLAY_HEALTH_CHECK_INTERVAL_MS) {
+        return false;
+    }
+    lastDisplayCheckAt_ = now;
+
+    const bool present = probeDisplayPresent_();
+    if (present == displayPresent_) {
+        return false;
+    }
+
+    displayPresent_ = present;
+    if (!present) {
+        return false;
+    }
+
+    // Display just regained I2C ack (e.g. it has separate power and was off at boot or briefly lost power).
+    // It forgot everything - custom chars, its whole DDRAM - so re-run its init sequence and force the render
+    // buffer to treat every cell as changed; the caller reloads the current screen's symbols and re-renders.
+    lcd.begin(&wire_);
+    lcd.display();
+    lcd.backlight();
+    clear();
+    return true;
 }
 
 void ScreenRenderer::update(const bool force) {

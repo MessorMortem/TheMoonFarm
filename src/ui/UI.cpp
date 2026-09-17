@@ -25,6 +25,13 @@ void UI::loop() {
         return;
     }
 
+    if (renderer.pollDisplayHealth(now)) {
+        currentScreen->loadSymbols();
+        currentScreen->render();
+        renderer.update(true);
+        lastRendered = now;
+    }
+
     currentScreen->tick();
     applyPendingScreenRequest();
 

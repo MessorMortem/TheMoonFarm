@@ -29,7 +29,7 @@ EepromStorage eepromStorage(appState.farm);
 SerialCommandController serialController(appState.farm);
 FarmController farmController(appState.farm);
 LCD_I2C lcd(BoardConfig::lcdAddress, BoardConfig::lcdCols, BoardConfig::lcdRows);
-ScreenRenderer renderer(lcd);
+ScreenRenderer renderer(lcd, Wire, BoardConfig::lcdAddress);
 MainScreen mainScreen(renderer, appState.farm, appState.ui);
 SettingsScreen settingsScreen(renderer, appState.farm, appState.ui);
 FanTestingScreen fanTestingScreen(renderer, appState.farm, appState.ui);
