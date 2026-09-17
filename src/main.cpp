@@ -154,9 +154,6 @@ void setup() {
     Serial.setDebugOutput(false);
 
     Wire.begin(BoardConfig::displaySdaPin, BoardConfig::displaySclPin, BoardConfig::i2cClockHz);
-    lcd.begin(&Wire);
-    lcd.display();
-    lcd.backlight();
     runClockStartupProbe();
 
     eepromStorage.init();

@@ -51,11 +51,17 @@ void ScreenRenderer::tickMarquee(Marquee& marquee, const char* text, const uint8
 }
 
 void ScreenRenderer::init() {
-    displayPresent_ = probeDisplayPresent_();
-    lastDisplayCheckAt_ = millis();
-
+    // Always run the real init here, even if the display already acked: main.cpp's earlier unconditional
+    // lcd.begin()/display()/backlight() call may have run before the display's rail had actually stabilized
+    // (or before it had power at all), so its effect can't be trusted just because the bus responds now.
+    lcd.begin(&wire_);
+    lcd.display();
     lcd.backlight();
     lcd.clear();
+
+    displayPresent_ = probeDisplayPresent_();
+    lastDisplayCheckAt_ = millis();
+    displayAckSinceAt_ = 0;
 
     memset(currentScreen, ' ', sizeof(currentScreen));
     memset(pendingScreen, ' ', sizeof(pendingScreen));
@@ -75,14 +81,31 @@ bool ScreenRenderer::pollDisplayHealth(const unsigned long now) {
     lastDisplayCheckAt_ = now;
 
     const bool present = probeDisplayPresent_();
-    if (present == displayPresent_) {
+
+    if (!present) {
+        displayPresent_ = false;
+        displayAckSinceAt_ = 0;
         return false;
     }
 
-    displayPresent_ = present;
-    if (!present) {
+    if (displayPresent_) {
         return false;
     }
+
+    // The I2C expander (PCF8574) can start acking before the HD44780 controller behind it has actually
+    // finished settling after power-up - LCD_I2C::begin()'s own 50ms delay isn't necessarily enough margin
+    // on every board. Require ack to hold for a full settle window before trusting it and re-initializing,
+    // instead of reacting to the first ack seen.
+    if (displayAckSinceAt_ == 0) {
+        displayAckSinceAt_ = now;
+        return false;
+    }
+    if (now - displayAckSinceAt_ < DISPLAY_SETTLE_MS) {
+        return false;
+    }
+
+    displayAckSinceAt_ = 0;
+    displayPresent_ = true;
 
     // Display just regained I2C ack (e.g. it has separate power and was off at boot or briefly lost power).
     // It forgot everything - custom chars, its whole DDRAM - so re-run its init sequence and force the render

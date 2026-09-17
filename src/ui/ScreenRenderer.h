@@ -17,6 +17,14 @@
 #error "DISPLAY_HEALTH_CHECK_INTERVAL_MS must be greater than 0"
 #endif
 
+#ifndef DISPLAY_SETTLE_MS
+#define DISPLAY_SETTLE_MS 500UL
+#endif
+
+#if DISPLAY_SETTLE_MS <= 0
+#error "DISPLAY_SETTLE_MS must be greater than 0"
+#endif
+
 #ifndef LCD_ROWS
 #define LCD_ROWS 2
 #endif
@@ -111,6 +119,7 @@ private:
 
     bool displayPresent_ = true;
     unsigned long lastDisplayCheckAt_ = 0;
+    unsigned long displayAckSinceAt_ = 0;
 
     uint8_t currentScreen[LCD_COLS*LCD_ROWS]{};
     uint8_t pendingScreen[LCD_COLS*LCD_ROWS]{};
