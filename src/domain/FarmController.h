@@ -1,0 +1,88 @@
+#ifndef THEMOONFARM_FARMCONTROLLER_H
+#define THEMOONFARM_FARMCONTROLLER_H
+
+#include <Arduino.h>
+#include <DHT.h>
+
+#include "app/AppState.h"
+
+class FarmController {
+public:
+    explicit FarmController(FarmState& farmState);
+
+    void init();
+    void loop();
+
+private:
+    static constexpr unsigned long sensorReadIntervalMs = 2500UL;
+
+    enum class SensorSlot : uint8_t {
+        Intake = 0,
+        Plant = 1,
+    };
+
+    enum class SoilReadPhase : uint8_t {
+        Idle = 0,
+        Powering = 1,
+        Sampling = 2,
+    };
+
+    void initSensors_();
+    void initActuators_();
+    void initFans_();
+    void updateSensors_(unsigned long now);
+    void updateSoilSensor_(unsigned long now);
+    void updateActuators_();
+    void updateFans_(unsigned long now);
+    void runDiagnostics_(unsigned long now);
+    void updateSensorDiagnostics_(unsigned long now);
+    void updateImplausibleSensorDiagnostics_(unsigned long now);
+    void updateHumidifierDiagnostics_(unsigned long now, bool humidifierActive);
+    void updateTemperatureDiagnostics_(unsigned long now);
+    void updateFanDiagnostics_(unsigned long now, uint8_t intakeDuty, uint8_t exhaustDuty);
+    void setDiagnosticErrorState_(ErrorCode code, bool isActive, unsigned long now);
+    static bool isClimateImplausible_(const ClimateState& climate);
+    static bool isHumidityRisingExpected_(float humidityPercent);
+    void readSensor_(SensorSlot sensorSlot, unsigned long now);
+    void updateClimateState_(ClimateState& climate, float humidity, float temperature, unsigned long now) const;
+    void startSoilSensorRead_();
+    void recordSoilSensorSample_(unsigned long now);
+    void completeSoilSensorRead_(unsigned long now);
+    void cancelSoilSensorRead_();
+    unsigned long soilSensorPollIntervalMs_() const;
+    unsigned long soilSensorDryTriggerDelayMs_() const;
+    static float soilMoisturePercentFromRaw_(uint16_t raw);
+    static void handleIntakeTachInterrupt_();
+    static void handleExhaustTachInterrupt_();
+    static uint32_t pwmTicksFromDuty_(uint8_t dutyPercent);
+    static void setIntakeFanDuty_(uint8_t dutyPercent);
+    static void setExhaustFanDuty_(uint8_t dutyPercent);
+    static uint8_t relayLevel_(bool isEnabled);
+
+    FarmState& farm;
+
+    DHT intakeDht_;
+    DHT plantDht_;
+
+    unsigned long lastSensorReadAt_ = 0;
+    unsigned long lastFanSampleAt_ = 0;
+    SensorSlot nextSensorToRead_ = SensorSlot::Intake;
+    SoilReadPhase soilReadPhase_ = SoilReadPhase::Idle;
+    unsigned long soilReadPhaseStartedAt_ = 0;
+    unsigned long lastSoilSampleAt_ = 0;
+    unsigned long lastSoilReadCompletedAt_ = 0;
+    uint32_t soilSampleAccumulator_ = 0;
+    uint8_t soilSamplesCollected_ = 0;
+
+    bool humidifierMonitorActive_ = false;
+    unsigned long humidifierMonitorStartedAt_ = 0;
+    float humidifierBaselineHumidity_ = 0.0f;
+
+    unsigned long lowTempOutOfRangeStartedAt_ = 0;
+    unsigned long highTempOutOfRangeStartedAt_ = 0;
+
+    unsigned long intakeFanNoRpmStartedAt_ = 0;
+    unsigned long exhaustFanNoRpmStartedAt_ = 0;
+};
+
+#endif //THEMOONFARM_FARMCONTROLLER_H

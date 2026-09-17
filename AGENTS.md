@@ -1,0 +1,447 @@
+# TheMoonFarm Agent Guide
+
+This file is written for future coding agents working on this repository. Keep all project code, identifiers, comments,
+UI text, commit messages, and documentation in English. Russian is acceptable only in chat with the project owner.
+
+## Project Overview
+
+TheMoonFarm is an ESP32 / PlatformIO firmware project for a small controlled farming box. It drives:
+
+- a 16x2 I2C LCD,
+- four navigation buttons,
+- DHT22 sensors for intake airflow and plant area climate,
+- pump / humidifier / lamp relays,
+- intake and exhaust PWM fans with tachometer RPM feedback (fans won't turn off on 0% duty, they will keep the lowest
+  rpm in that case),
+- ESP32 NVS-backed persistent settings and error memory via the `EepromStorage` abstraction,
+- a powered analog soil moisture sensor input (`GPIO32` power enable + `GPIO33` ADC),
+- a DS1302-style 3-wire external clock module interface (`GPIO5`, `GPIO17`, `GPIO16`).
+
+The code is C++ for Arduino on ESP32. RAM is still a constrained embedded resource. Prefer small fixed-size structs,
+`uint8_t`/`uint16_t` where appropriate, `PROGMEM` for static display text where it helps, and avoid heap allocation in
+hot paths.
+
+The current control surface is a request/response serial protocol (see `docs/serial-api.md`), implemented by
+`SerialCommandController`. **This protocol is deprecated.** It is a legacy debug/bring-up interface carried over from
+earlier hardware iterations of this project. The intended long-term interface is a network API exposed by the ESP32
+for a future companion application; that network API does not exist yet and is planned future work. See "Serial API
+Status (Deprecated)" below for what this means for ongoing tasks.
+
+## Build And Verify
+
+Use PlatformIO:
+
+```sh
+pio run
+```
+
+The project target is configured in `platformio.ini` for `esp32dev`.
+
+If PlatformIO needs access to `~/.platformio`, sandboxed runs may fail. Re-run with approval/escalation when needed.
+
+## Documentation Discipline
+
+When a change affects behavior, architecture, state shape, protocol contracts, limits, or operational workflows, update
+the relevant documentation in the same task. Keep `AGENTS.md` and feature-specific docs (for example
+`docs/serial-api.md`) aligned with the current implementation so future agents and tools can rely on them.
+
+## Directory Map
+
+- `src/main.cpp`: global object wiring, Arduino `setup()` and `loop()`.
+- `src/app/`: application state, board pin/config constants, EEPROM persistence, error codes/log helpers, and the
+  deprecated `SerialCommandController` debug interface (see "Serial API Status (Deprecated)").
+- `src/domain/`: hardware-facing controller (`FarmController`).
+- `src/core/`: button handling and adjustment repeat helpers.
+- `src/ui/`: screen base class, LCD renderer, UI navigation/router, icons.
+- `src/ui/screens/`: concrete UI screens.
+- `lib/`: PlatformIO's project-local library slot, currently empty (just the default README). Actual library
+  dependencies are declared in `platformio.ini` under `lib_deps` and fetched by PlatformIO into `.pio/libdeps/`
+  (build cache, not source-controlled). Do not vendor library source into this repo — stale vendored copies and
+  duplicate legacy library folders were previously removed from the project root for this reason.
+
+## Runtime Flow
+
+`main.cpp` constructs global state and services:
+
+1. `AppState appState`
+2. `EepromStorage eepromStorage(appState.farm)`
+3. `SerialCommandController serialController(appState.farm)` (deprecated debug interface)
+4. `FarmController farmController(appState.farm)`
+5. `ScreenRenderer renderer(lcd)`
+6. all screen instances
+7. `UI ui(...)`
+
+Startup order matters:
+
+1. initialize serial / I2C / LCD,
+2. a short startup clock probe attempts to read the external RTC and, when valid, seeds `TimeLib` system time,
+3. `eepromStorage.init()` loads persisted settings and error memory into `appState.farm`,
+4. `farmController.init()` initializes sensors/relays/fans from loaded state,
+5. `serialController.init()` (deprecated debug interface, currently a no-op),
+6. buttons are bound,
+7. `ui.init()` starts the screen lifecycle.
+
+Main loop:
+
+```cpp
+serialController.tick();
+btn.pullEvents();
+farmController.loop();
+ui.loop();
+eepromStorage.sync();
+```
+
+Do not move persisted-state loading after controller initialization.
+
+## AppState Model
+
+Core state lives in `src/app/AppState.h`.
+
+Persistent farm configuration:
+
+- `LightSchedule`
+- `ClimateTargets`
+- `WateringSettings`
+- `SoilMoistureSettings`
+- `ManualFanSettings`
+- `ErrorLogState`
+
+Runtime/non-persistent state:
+
+- `FanStatus` RPM and current algorithmic duty
+- `ClimateState` sensor readings
+- `SoilMoistureState` latest ADC reading / derived percentage
+- `RelayState` algorithmic relay outputs
+- `TestingControlState` temporary hardware override state
+- `UiState` navigation state
+
+When adding new state, decide explicitly whether it should be persisted by `EepromStorage`.
+
+## Hardware Control
+
+`FarmController` is the only layer that should directly apply values to hardware pins/peripherals.
+
+Current behavior:
+
+- reads DHT sensors alternately,
+- polls the powered soil moisture ADC input (`GPIO32` power enable, `GPIO33` ADC) through a non-blocking state machine
+  and prints each completed reading to `Serial` for debug,
+- updates relay pins,
+- updates fan PWM duty,
+- samples fan tachometer interrupts into RPM values.
+
+Important relay detail:
+
+- `relayLevel_(true)` returns `LOW`,
+- `relayLevel_(false)` returns `HIGH`.
+
+Fan PWM:
+
+- ESP32 LEDC PWM is used on two channels,
+- duty is inverted in `pwmTicksFromDuty_()`,
+- `setIntakeFanDuty_()` and `setExhaustFanDuty_()` write LEDC duty values.
+
+Soil moisture sensor:
+
+- powered analog sensor board is enabled only for a measurement cycle, then powered back off to reduce corrosion,
+- polling interval is configured by `SoilMoistureSettings::pollIntervalSeconds`,
+- future watering automation inputs already exist in state: `dryThresholdRaw` and `dryTriggerDelaySeconds`,
+- current implementation reads and stores values only; it does not trigger watering yet.
+
+Buttons:
+
+- current button mapping uses `GPIO34/35/36/39`,
+- these ESP32 pins are input-only and do not provide internal pull-ups,
+- firmware configures them as plain `INPUT` and expects external pull-ups with active-low buttons.
+
+## Diagnostics And Error State
+
+Diagnostics are implemented in `FarmController` and evaluated every loop tick after sensor/fan updates. Error log writes
+are edge-triggered to minimize EEPROM churn: entries are updated when an error transitions inactive->active or active->
+inactive, not repeatedly on every tick.
+
+Current diagnostic rules:
+
+- `DhtIntakeReadFailed` / `DhtPlantReadFailed`: active when corresponding `ClimateState::isValid == false` (failed DHT
+  read, `isnan(...)` path).
+- `DhtIntakeImplausible` / `DhtPlantImplausible`: active when a valid reading is outside plausible bounds (
+  `humidity < 0 || > 100`, `temperature < -10C || > 60C`).
+- `HumidifierUnderperformance`: evaluated only when humidity control is enabled, both DHT sensors are valid/plausible,
+  humidifier is commanded ON, and intake humidity is below the skip threshold (`< 95%`). After warmup (`90s`) +
+  observation window (`8 min`), if intake humidity did not rise by at least `1.5%`, the error becomes present.
+  Additional fast-fail: after warmup, a drop of at least `1.0%` from baseline while humidifier is ON is treated as
+  immediate underperformance.
+- `TemperatureLowOutOfRangePersistent` / `TemperatureHighOutOfRangePersistent`: active after plant temperature remains
+  below/above target bounds continuously for `1 hour` while temperature control is enabled and plant DHT is
+  valid/plausible.
+- `FanIntakeCannotStop` / `FanExhaustCannotStop`: treated as tach/fan failure. Active when RPM stays `0` for at least
+  `12s` regardless of duty, because this hardware still reports idle RPM even at `0%` duty.
+
+Humidifier safety interlock:
+
+- Outside testing mode, humidifier output is forcibly blocked when humidity control is disabled, or when any blocking
+  diagnostic is present **with `present=true`** (`DHT read failed`, `DHT implausible`, `HumidifierUnderperformance`).
+  Historical entries with `present=false` must not block startup.
+- Testing mode bypasses this block by design (operator responsibility).
+
+Error timestamp semantics:
+
+- `ErrorLogState::Entry::lastSeenAt` is currently used as the **first-detected timestamp** for a given code in current
+  implementation.
+- Re-activating an existing error (`present: false -> true`) does not overwrite this timestamp.
+
+## Testing Mode Override
+
+Testing screens must not modify the main algorithmic outputs directly.
+
+`FarmState::testingControl` is an isolated override state:
+
+- `modeEnabled`
+- override `relays`
+- override `intakeDuty`
+- override `exhaustDuty`
+
+`UI` enables testing mode when entering `ScreenId::Testing` or `ScreenId::FanTesting`, and disables it when leaving both
+screens. On entry, override values are initialized from current algorithmic state.
+
+`FarmController` applies hardware values from:
+
+- `testingControl` while `modeEnabled == true`,
+- normal algorithmic `farm.relays` / `farm.fanStatus.*Duty` otherwise.
+
+Future control algorithms should keep writing normal algorithmic state even during testing mode. Testing mode only
+changes what is applied to hardware.
+
+## Persistence
+
+Persistence is centralized in `src/app/EepromStorage.*`.
+
+The stored blob contains:
+
+- magic marker,
+- version,
+- payload,
+- checksum.
+
+If magic/version/checksum is invalid, storage is formatted by writing current defaults.
+
+Persisted payload:
+
+- light schedule,
+- climate targets,
+- watering settings,
+- manual fan settings,
+- error log.
+
+Not persisted:
+
+- UI navigation,
+- DHT readings,
+- RPM telemetry,
+- testing override state.
+
+On ESP32 the implementation uses `Preferences` / NVS under the existing `EepromStorage` class name.
+
+`sync()` is designed for use in `loop()`:
+
+- compares current snapshot with last synced payload,
+- uses debounce (`300ms`) and minimum write interval (`1000ms`),
+- writes the full blob only after a debounced change; NVS wear-leveling handles flash persistence details.
+
+Use `flush()` only for explicit forced persistence.
+
+When changing persisted structs, update the EEPROM payload layout and bump `version_` in `EepromStorage`.
+
+## Error Memory
+
+Error code definitions live in `src/app/ErrorCodes.h`.
+
+Rules:
+
+- Store only `ErrorCode` values in RAM/EEPROM.
+- Error text must live in flash using `static const char ... PROGMEM`.
+- Convert error code to display text with `errorCodeToText(...)`.
+- Do not add errors that cannot be diagnosed in firmware.
+
+`ErrorLogState::Entry` stores:
+
+- `code`,
+- `present`,
+- `lastSeenAt`.
+
+Use helpers in `src/app/ErrorLog.h`:
+
+- `addError(...)`: deduplicates by code; if code exists, updates the existing entry.
+- `upsertError(...)`: add or update.
+- `raiseError(...)`: present=true and updates last seen time.
+- `setErrorPresentByCode(...)`
+- `setErrorLastSeenByCode(...)`
+- `clearErrorPresentFlag(...)`
+- `clearAllErrors(...)`
+
+The error log intentionally behaves like an automotive diagnostic memory: an error can be not present but still
+remembered with its last seen timestamp.
+
+## UI Architecture
+
+Screens inherit from `Screen` in `src/ui/Screen.h`.
+
+Lifecycle:
+
+- `init()`: one-time setup.
+- `loadSymbols()`: load custom LCD characters for the screen.
+- `enter()`: initialize screen-local state.
+- `tick()`: repeated logic, button repeat, scrolling, etc.
+- `render()`: write desired frame to `ScreenRenderer`.
+- `leave()`: optional cleanup.
+
+Navigation:
+
+- screens request navigation through `requestScreen(ScreenId::...)`,
+- `UI` applies pending screen requests,
+- do not directly mutate `uiState.navigation.currentScreen`.
+
+Button callbacks:
+
+- press/release/click/long press are dispatched to the current screen.
+- `Confirm` usually advances selected field.
+- `ConfirmLongPress` commonly saves settings.
+- `Cancel` returns to parent screen without saving unless explicitly designed otherwise.
+
+## LCD Renderer Conventions
+
+Use `ScreenRenderer`; do not write directly to LCD from screens except very early boot messages in `main.cpp`.
+
+Renderer capabilities:
+
+- buffered writes to avoid unnecessary LCD updates,
+- `print(...)` with `printf` formatting,
+- aligned and centered text,
+- blinking ranges relative to the formatted string before alignment,
+- marquee scrolling.
+
+Blinking:
+
+```cpp
+const ScreenRenderer::Blinking blink = ScreenRenderer::createBlinking(start, length);
+renderer.printCentered(0, 1, 16, blink, "%02u:%02u", hour_, minute_);
+```
+
+Blink ranges are indexes in the formatted text, not LCD coordinates after centering. If formatting uses fixed-width
+fields, prefer fixed blink indexes. If the value length varies, compute the range from actual formatted structure.
+
+Marquee:
+
+- keep `ScreenRenderer::Marquee` as screen state,
+- call `ScreenRenderer::tickMarquee(...)` from `tick()`,
+- call `renderer.printMarquee(...)` from `render()`,
+- call `ScreenRenderer::resetMarquee(...)` when the displayed text changes.
+
+For slow 16x2 LCDs, use conservative marquee timing. `ErrorLogScreen` uses a slower step and larger gap for readability.
+
+## Custom LCD Symbols
+
+HD44780-style LCDs have only 8 custom character slots. This project sometimes reuses slots per screen or per page.
+
+Guidelines:
+
+- implement `loadSymbols()` on screens that use custom chars,
+- `UI::showScreen()` calls `loadSymbols()` before `enter()`,
+- `MainScreen` intentionally reloads symbols when changing pages because it needs different icon sets,
+- use character code `8` where the LCD library maps it to custom slot `0`; some existing strings rely on this (usage of
+  0 will terminate string and add overcomplication for custom symbol printing, that's why such aproach is being used).
+
+## Screen-Specific Notes
+
+`MainScreen`:
+
+- pages: time/light, fan, DHT.
+- reloads symbols on page changes.
+
+`SettingsScreen`:
+
+- menu entry order must match `onConfirmClick()` routing.
+- menu text is stored in `PROGMEM`.
+
+`TestingScreen` and `FanTestingScreen`:
+
+- modify only `farm.testingControl`, never main algorithmic outputs.
+- testing mode is enabled/disabled by `UI`.
+
+`ErrorLogScreen`:
+
+- line 1: present/not-present status and last seen time.
+- line 2: marquee text from `ErrorCode`.
+- long confirm clears all errors.
+
+## Serial API Status (Deprecated)
+
+`SerialCommandController` (`src/app/SerialCommandController.*`) and `docs/serial-api.md` implement the text-based
+request/response serial protocol described there. **This protocol is deprecated.**
+
+- It exists only as a legacy debug/bring-up interface. This project originally targeted an Arduino Mega with a
+  planned Mega<->ESP32 serial integration; the hardware was later redesigned to be ESP32-only, but a serial text
+  protocol survived as a convenient manual/debug interface.
+- The intended long-term control interface is a **network API** exposed by the ESP32 (over Wi-Fi), to be consumed by
+  a future companion application. This network API does not exist yet and is planned future work; process and test
+  coverage for it are also expected to be introduced later.
+- Do not extend the serial protocol: no new commands, `READ`/`WRITE` scopes, or setting keys. Bug fixes that keep it
+  functional for debugging are fine.
+- When the network API is designed and implemented, fully removing the serial protocol must be an explicit, tracked
+  step of that work: delete `SerialCommandController.{h,cpp}`, remove `serialController` wiring from `main.cpp`, and
+  delete `docs/serial-api.md`. Do not let it linger as unused legacy code once the network API replaces it — this
+  project has already accumulated and cleaned up one generation of hardware-transition cruft (see "Directory Map"
+  note on `lib/`) and should not repeat that pattern with the serial interface.
+
+## Current Domain Design Intent
+
+Future control logic is expected to work like this:
+
+- if temperature control is disabled, fan duties follow `ManualFanSettings`,
+- if temperature control is enabled, algorithmic fan duties should be adjusted to keep temperature in target range,
+- lamp follows schedule,
+- pump follows watering schedule,
+- humidifier follows humidity control targets.
+
+Testing mode must remain higher priority than all algorithmic outputs at hardware-application time, without stopping the
+algorithm from updating normal state.
+
+## Style And Constraints
+
+- Project language is English only for code, UI strings, comments, and documentation.
+- Keep code compact and AVR-friendly.
+- Avoid dynamic allocation.
+- Prefer fixed-size buffers.
+- Use `PROGMEM` for static UI/error strings when they are not expected to change at runtime.
+- Do not vendor library source into the repo. Declare dependencies via `lib_deps` in `platformio.ini` instead (see
+  "Directory Map" note on `lib/`).
+- Keep screen rendering deterministic: stable string widths where possible, explicit blink ranges, no accidental text
+  overflow.
+- Preserve existing user changes in a dirty worktree.
+
+## Common Tasks
+
+Add a new settings screen:
+
+1. Add `ScreenId`.
+2. Add screen class under `src/ui/screens/settings/`.
+3. Instantiate it in `main.cpp`.
+4. Add it to `UI` constructor, members, `init()`, and `getScreenById()`.
+5. Add a settings menu item and route in `SettingsScreen`.
+6. Add persisted state to `EepromStorage` only if needed.
+
+Add a new error:
+
+1. Add `ErrorCode`.
+2. Add `static const char ... PROGMEM` text in `errorCodeToText`.
+3. Add switch case.
+4. Raise/clear it using helpers in `ErrorLog.h`.
+5. Persisted error memory will include it automatically as a code.
+
+Add persisted setting:
+
+1. Add field to `AppState`.
+2. Add it to `EepromStorage::PersistedSettings` or payload.
+3. Update `snapshotFromFarm_()` and `applyPayload_()`.
+4. Bump `EepromStorage::version_`.
+5. Consider defaults for first format after version bump.

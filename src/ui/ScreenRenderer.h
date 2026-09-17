@@ -1,0 +1,99 @@
+#ifndef THEMOONFARM_SCREEN_READER_H
+#define THEMOONFARM_SCREEN_READER_H
+
+#include <Arduino.h>
+#include <LCD-I2C.h>
+
+#ifndef LCD_COLS
+#define LCD_COLS 16
+#endif
+
+#ifndef LCD_ROWS
+#define LCD_ROWS 2
+#endif
+
+#if LCD_ROWS <= 0
+#error "LCD_ROWS must be greater than 0"
+#endif
+
+#if LCD_COLS <= 0
+#error "LCD_COLS must be greater than 0"
+#endif
+
+#ifndef RENDER_DELAY_MS
+#define RENDER_DELAY_MS 100UL
+#endif
+
+#if RENDER_DELAY_MS <= 0
+#error "RENDER_DELAY_MS must be greater than 0"
+#endif
+
+class ScreenRenderer {
+public:
+    enum class TextAlign : uint8_t {
+        Left = 0,
+        Center = 1,
+        Right = 2,
+    };
+
+    struct Blinking {
+        bool enabled = false;
+        uint8_t start = 0;
+        uint8_t length = 0;
+        unsigned long visibleMs = 650UL;
+        unsigned long hiddenMs = 250UL;
+    };
+
+    struct Marquee {
+        uint8_t offset = 0;
+        unsigned long lastStepAt = 0;
+        unsigned long stepMs = 300UL;
+        uint8_t gap = 3;
+    };
+
+    static Blinking createBlinking(uint8_t start, uint8_t length, unsigned long visibleMs = 650UL, unsigned long hiddenMs = 250UL);
+    static void resetMarquee(Marquee& marquee, unsigned long now = millis());
+    static void tickMarquee(Marquee& marquee, const char* text, uint8_t textCapacity = LCD_COLS + 1, unsigned long now = millis());
+
+    explicit ScreenRenderer(LCD_I2C& display): lcd(display) {
+        memset(currentScreen, ' ', sizeof(currentScreen));
+        memset(pendingScreen, ' ', sizeof(pendingScreen));
+    }
+
+    void init();
+
+    void update(bool force = false);
+
+    void createChar(uint8_t memory_location, uint8_t charmap[]) const;
+
+    void createProgmemChar(uint8_t memory_location, const uint8_t* symbol) const;
+
+    void write(uint8_t col, uint8_t row, uint8_t value);
+
+    void print(uint8_t col, uint8_t row, const char* fmt, ...);
+    void print(uint8_t col, uint8_t row, const Blinking& blinking, const char* fmt, ...);
+
+    void printAligned(uint8_t col, uint8_t row, uint8_t width, TextAlign align, const char* fmt, ...);
+    void printAligned(uint8_t col, uint8_t row, uint8_t width, TextAlign align, const Blinking& blinking, const char* fmt, ...);
+
+    void printCentered(uint8_t col, uint8_t row, uint8_t width, const char* fmt, ...);
+    void printCentered(uint8_t col, uint8_t row, uint8_t width, const Blinking& blinking, const char* fmt, ...);
+    void printMarquee(uint8_t col, uint8_t row, uint8_t width, const Marquee& marquee, const char* text);
+
+    void clear();
+private:
+    void applyBlinkMask_(char* text, uint8_t textCapacity, const Blinking* blinking);
+    void formatAndWrite_(uint8_t col, uint8_t row, uint8_t width, TextAlign align, const Blinking* blinking, const char* fmt, va_list args);
+    void writeTextToArea_(uint8_t col, uint8_t row, uint8_t width, const char* text, TextAlign align);
+
+    LCD_I2C& lcd;
+
+    bool hasChanges = false;
+    unsigned long renderedAt = 0;
+
+    uint8_t currentScreen[LCD_COLS*LCD_ROWS]{};
+    uint8_t pendingScreen[LCD_COLS*LCD_ROWS]{};
+};
+
+
+#endif //THEMOONFARM_SCREEN_READER_H
