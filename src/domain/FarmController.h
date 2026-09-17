@@ -41,7 +41,7 @@ private:
     void updateHumidifierDiagnostics_(unsigned long now, bool humidifierActive);
     void updateTemperatureDiagnostics_(unsigned long now);
     void updateFanDiagnostics_(unsigned long now, uint8_t intakeDuty, uint8_t exhaustDuty);
-    void setDiagnosticErrorState_(ErrorCode code, bool isActive, unsigned long now);
+    void setDiagnosticErrorState_(ErrorCode code, bool isActive);
     static bool isClimateImplausible_(const ClimateState& climate);
     static bool isHumidityRisingExpected_(float humidityPercent);
     void readSensor_(SensorSlot sensorSlot, unsigned long now);

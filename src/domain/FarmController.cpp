@@ -1,5 +1,7 @@
 #include "domain/FarmController.h"
 
+#include <TimeLib.h>
+
 #include "app/BoardConfig.h"
 #include "app/ErrorLog.h"
 
@@ -324,21 +326,13 @@ void FarmController::runDiagnostics_(const unsigned long now) {
 }
 
 void FarmController::updateSensorDiagnostics_(const unsigned long now) {
-    setDiagnosticErrorState_(ErrorCode::DhtIntakeReadFailed, !farm.intakeClimate.isValid, now);
-    setDiagnosticErrorState_(ErrorCode::DhtPlantReadFailed, !farm.plantClimate.isValid, now);
+    setDiagnosticErrorState_(ErrorCode::DhtIntakeReadFailed, !farm.intakeClimate.isValid);
+    setDiagnosticErrorState_(ErrorCode::DhtPlantReadFailed, !farm.plantClimate.isValid);
 }
 
 void FarmController::updateImplausibleSensorDiagnostics_(const unsigned long now) {
-    setDiagnosticErrorState_(
-        ErrorCode::DhtIntakeImplausible,
-        isClimateImplausible_(farm.intakeClimate),
-        now
-    );
-    setDiagnosticErrorState_(
-        ErrorCode::DhtPlantImplausible,
-        isClimateImplausible_(farm.plantClimate),
-        now
-    );
+    setDiagnosticErrorState_(ErrorCode::DhtIntakeImplausible, isClimateImplausible_(farm.intakeClimate));
+    setDiagnosticErrorState_(ErrorCode::DhtPlantImplausible, isClimateImplausible_(farm.plantClimate));
 }
 
 void FarmController::updateHumidifierDiagnostics_(const unsigned long now, const bool humidifierActive) {
@@ -359,9 +353,6 @@ void FarmController::updateHumidifierDiagnostics_(const unsigned long now, const
         humidifierMonitorActive_ = true;
         humidifierMonitorStartedAt_ = now;
         humidifierBaselineHumidity_ = farm.intakeClimate.humidity;
-        if (humidifierFaultLatched) {
-            return;
-        }
         return;
     }
 
@@ -373,7 +364,7 @@ void FarmController::updateHumidifierDiagnostics_(const unsigned long now, const
     if (elapsed >= humidifierWarmupMs) {
         const float humidityDelta = farm.intakeClimate.humidity - humidifierBaselineHumidity_;
         if (humidityDelta <= -humidifierUnexpectedHumidityDropPercent) {
-            setDiagnosticErrorState_(ErrorCode::HumidifierUnderperformance, true, now);
+            setDiagnosticErrorState_(ErrorCode::HumidifierUnderperformance, true);
             humidifierMonitorStartedAt_ = now;
             humidifierBaselineHumidity_ = farm.intakeClimate.humidity;
             return;
@@ -387,7 +378,7 @@ void FarmController::updateHumidifierDiagnostics_(const unsigned long now, const
     const float humidityRise = farm.intakeClimate.humidity - humidifierBaselineHumidity_;
     const bool hasRise = humidityRise >= humidifierExpectedHumidityRisePercent;
     if (!hasRise) {
-        setDiagnosticErrorState_(ErrorCode::HumidifierUnderperformance, true, now);
+        setDiagnosticErrorState_(ErrorCode::HumidifierUnderperformance, true);
     }
 
     humidifierMonitorStartedAt_ = now;
@@ -398,8 +389,8 @@ void FarmController::updateTemperatureDiagnostics_(const unsigned long now) {
     if (!farm.climateTargets.temperatureControlEnabled || !farm.plantClimate.isValid || isClimateImplausible_(farm.plantClimate)) {
         lowTempOutOfRangeStartedAt_ = 0;
         highTempOutOfRangeStartedAt_ = 0;
-        setDiagnosticErrorState_(ErrorCode::TemperatureLowOutOfRangePersistent, false, now);
-        setDiagnosticErrorState_(ErrorCode::TemperatureHighOutOfRangePersistent, false, now);
+        setDiagnosticErrorState_(ErrorCode::TemperatureLowOutOfRangePersistent, false);
+        setDiagnosticErrorState_(ErrorCode::TemperatureHighOutOfRangePersistent, false);
         return;
     }
 
@@ -413,12 +404,10 @@ void FarmController::updateTemperatureDiagnostics_(const unsigned long now) {
         }
 
         highTempOutOfRangeStartedAt_ = 0;
-        setDiagnosticErrorState_(ErrorCode::TemperatureHighOutOfRangePersistent, false, now);
+        setDiagnosticErrorState_(ErrorCode::TemperatureHighOutOfRangePersistent, false);
         setDiagnosticErrorState_(
             ErrorCode::TemperatureLowOutOfRangePersistent,
-            now - lowTempOutOfRangeStartedAt_ >= temperatureOutOfRangeErrorDelayMs,
-            now
-        );
+            now - lowTempOutOfRangeStartedAt_ >= temperatureOutOfRangeErrorDelayMs);
         return;
     }
 
@@ -428,19 +417,17 @@ void FarmController::updateTemperatureDiagnostics_(const unsigned long now) {
         }
 
         lowTempOutOfRangeStartedAt_ = 0;
-        setDiagnosticErrorState_(ErrorCode::TemperatureLowOutOfRangePersistent, false, now);
+        setDiagnosticErrorState_(ErrorCode::TemperatureLowOutOfRangePersistent, false);
         setDiagnosticErrorState_(
             ErrorCode::TemperatureHighOutOfRangePersistent,
-            now - highTempOutOfRangeStartedAt_ >= temperatureOutOfRangeErrorDelayMs,
-            now
-        );
+            now - highTempOutOfRangeStartedAt_ >= temperatureOutOfRangeErrorDelayMs);
         return;
     }
 
     lowTempOutOfRangeStartedAt_ = 0;
     highTempOutOfRangeStartedAt_ = 0;
-    setDiagnosticErrorState_(ErrorCode::TemperatureLowOutOfRangePersistent, false, now);
-    setDiagnosticErrorState_(ErrorCode::TemperatureHighOutOfRangePersistent, false, now);
+    setDiagnosticErrorState_(ErrorCode::TemperatureLowOutOfRangePersistent, false);
+    setDiagnosticErrorState_(ErrorCode::TemperatureHighOutOfRangePersistent, false);
 }
 
 void FarmController::updateFanDiagnostics_(const unsigned long now, const uint8_t intakeDuty, const uint8_t exhaustDuty) {
@@ -453,12 +440,10 @@ void FarmController::updateFanDiagnostics_(const unsigned long now, const uint8_
         }
         setDiagnosticErrorState_(
             ErrorCode::FanIntakeCannotStop,
-            now - intakeFanNoRpmStartedAt_ >= fanNoRpmErrorDelayMs,
-            now
-        );
+            now - intakeFanNoRpmStartedAt_ >= fanNoRpmErrorDelayMs);
     } else {
         intakeFanNoRpmStartedAt_ = 0;
-        setDiagnosticErrorState_(ErrorCode::FanIntakeCannotStop, false, now);
+        setDiagnosticErrorState_(ErrorCode::FanIntakeCannotStop, false);
     }
 
     if (farm.fanStatus.exhaustRpm == 0) {
@@ -467,20 +452,18 @@ void FarmController::updateFanDiagnostics_(const unsigned long now, const uint8_
         }
         setDiagnosticErrorState_(
             ErrorCode::FanExhaustCannotStop,
-            now - exhaustFanNoRpmStartedAt_ >= fanNoRpmErrorDelayMs,
-            now
-        );
+            now - exhaustFanNoRpmStartedAt_ >= fanNoRpmErrorDelayMs);
     } else {
         exhaustFanNoRpmStartedAt_ = 0;
-        setDiagnosticErrorState_(ErrorCode::FanExhaustCannotStop, false, now);
+        setDiagnosticErrorState_(ErrorCode::FanExhaustCannotStop, false);
     }
 }
 
-void FarmController::setDiagnosticErrorState_(const ErrorCode code, const bool isActive, const unsigned long now) {
+void FarmController::setDiagnosticErrorState_(const ErrorCode code, const bool isActive) {
     ErrorLogState::Entry* entry = getErrorByCode(farm.errorLog, code);
     if (isActive) {
         if (entry == nullptr) {
-            addError(farm.errorLog, code, true, now);
+            addError(farm.errorLog, code, true, static_cast<uint32_t>(now()));
         } else if (!entry->present) {
             entry->present = true;
         }
