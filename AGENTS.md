@@ -222,6 +222,16 @@ screens. On entry, override values are initialized from current algorithmic stat
 Future control algorithms should keep writing normal algorithmic state even during testing mode. Testing mode only
 changes what is applied to hardware.
 
+## Concurrent Control Surfaces
+
+The on-device LCD/button UI and the future network API are both control surfaces for the same device and must be
+able to operate concurrently without interfering with each other. There is no separate synchronization layer for
+this: both surfaces read and write the same shared `AppState`/`FarmState`, the same way `TestingControlState`
+already isolates override behavior from algorithmic state without duplicating it (see "Testing Mode Override" above).
+When the network API is built, it should follow this same pattern — mutate the existing state fields directly rather
+than introducing a parallel state model — so a setting changed remotely shows up on the LCD (and vice versa) without
+extra plumbing.
+
 ## Persistence
 
 Persistence is centralized in `src/app/EepromStorage.*`.
@@ -396,12 +406,17 @@ request/response serial protocol described there. **This protocol is deprecated.
   yet and is planned future work; process and test coverage for it are also expected to be introduced later.
 - The control UI for this API is a separate client application (e.g. an Electron app or a web app) that talks to the
   ESP32 over the local network — it does not run on the device itself. This is in addition to, not a replacement for,
-  the on-device LCD/button UI (`src/ui/`).
-- Do not extend the serial protocol: no new commands, `READ`/`WRITE` scopes, or setting keys. Bug fixes that keep it
-  functional for debugging are fine.
-- When the network API is designed and implemented, fully removing the serial protocol must be an explicit, tracked
-  step of that work: delete `SerialCommandController.{h,cpp}`, remove `serialController` wiring from `main.cpp`, and
-  delete `docs/serial-api.md`. Do not let it linger as unused code once the network API replaces it.
+  the on-device LCD/button UI (`src/ui/`). See "Concurrent Control Surfaces" above for how the two coexist.
+- **The command/response protocol (`READ`/`WRITE ...`) is being cut entirely, not migrated.** Do not extend it: no new
+  commands, scopes, or setting keys. Once the network API exists, `SerialCommandController`'s parsing/command logic
+  should be removed rather than kept as a fallback.
+- Serial's remaining long-term role, if any, is a **read-only diagnostic log stream** (plain `Serial.println`-style
+  output, like the existing RTC-probe and soil-sensor debug prints in `main.cpp`/`FarmController`) — not a
+  request/response protocol with its own parser and grammar to maintain. Don't build read/write command handling into
+  that log output.
+- When the network API is designed and implemented, fully removing the command/response protocol must be an explicit,
+  tracked step of that work: delete `SerialCommandController.{h,cpp}`, remove `serialController` wiring from
+  `main.cpp`, and delete `docs/serial-api.md`. Do not let it linger as unused code once the network API replaces it.
 
 ## Current Domain Design Intent
 
