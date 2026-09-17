@@ -54,10 +54,10 @@ void ScreenRenderer::init() {
     // Run the real init here, same as always. But don't trust a single post-init probe to mean "confirmed
     // working" - a false-positive ack (PCF8574 already responding while the HD44780/level-shifter rail is
     // still settling from the same power event that may have just reset the ESP32) would otherwise mark
-    // displayPresent_ true immediately, and pollDisplayHealth()'s retry/settle logic only ever engages on a
-    // false-to-true transition - so a lucky-but-wrong ack here would skip all of that protection for the
-    // rest of the boot. Always start "unconfirmed" and let pollDisplayHealth() be the single source of
-    // truth for display health, even right at boot.
+    // displayPresent_ true immediately, and pollDisplayHealth() only ever (re-)confirms on a
+    // false-to-true transition - so a lucky-but-wrong ack here would skip that check for the rest of the
+    // boot. Always start "unconfirmed" and let pollDisplayHealth() be the single source of truth for
+    // display health, even right at boot.
     lcd.begin(&wire_);
     lcd.display();
     lcd.backlight();
@@ -65,8 +65,7 @@ void ScreenRenderer::init() {
 
     displayPresent_ = false;
     lastDisplayCheckAt_ = millis();
-    displayAckStreakStartAt_ = 0;
-    displayConsecutiveNacks_ = 0;
+    displayConsecutiveAcks_ = 0;
     Serial.println(F("DISPLAY INIT, deferring confirmation to health poll"));
 
     memset(currentScreen, ' ', sizeof(currentScreen));
@@ -91,50 +90,36 @@ bool ScreenRenderer::pollDisplayHealth(const unsigned long now) {
     if (displayPresent_) {
         if (!present) {
             displayPresent_ = false;
-            displayAckStreakStartAt_ = 0;
-            displayConsecutiveNacks_ = 0;
+            displayConsecutiveAcks_ = 0;
             Serial.println(F("DISPLAY lost ack"));
         }
         return false;
     }
 
     if (!present) {
-        // Tolerate isolated nacks during a noisy power-up transition (e.g. through a level shifter whose
-        // own rail is also ramping) instead of restarting the settle window on every single blip.
-        if (displayConsecutiveNacks_ < 255) {
-            displayConsecutiveNacks_++;
-        }
-        if (displayConsecutiveNacks_ >= DISPLAY_ABSENT_DEBOUNCE_COUNT) {
-            displayAckStreakStartAt_ = 0;
-        }
+        displayConsecutiveAcks_ = 0;
         return false;
     }
 
-    displayConsecutiveNacks_ = 0;
-    if (displayAckStreakStartAt_ == 0) {
-        // First ack after being absent (past the nack-debounce above): (re)run the init sequence exactly
-        // once now - HD44780's own "Initializing by Instruction" sequence resynchronizes a controller left
-        // in an unknown/partial state - then just wait out the settle window without touching the display
-        // again. lcd.begin() physically clears the screen each time it runs, so repeating it on every poll
-        // for the whole settle window was visibly disruptive (a blink per second) for no real benefit once
-        // the first attempt already lands correctly.
-        displayAckStreakStartAt_ = now;
-        lcd.begin(&wire_);
-        lcd.display();
-        lcd.backlight();
-        Serial.println(F("DISPLAY ack regained, re-initialized once, confirming stability"));
+    // Require a short streak of consecutive acks (not just one) before trusting it - the I2C expander can
+    // ack briefly during a noisy power-up transition (e.g. through a level shifter whose own rail is also
+    // ramping) before it's actually stable. Confirmed on real hardware that once that streak is met, a
+    // single init attempt reliably lands correctly - so init and the confirmed redraw happen together in
+    // the same step, not as two separate phases with a wait in between.
+    displayConsecutiveAcks_++;
+    if (displayConsecutiveAcks_ < DISPLAY_PRESENT_CONFIRM_COUNT) {
         return false;
     }
 
-    if (now - displayAckStreakStartAt_ < DISPLAY_SETTLE_MS) {
-        return false;
-    }
-
-    displayAckStreakStartAt_ = 0;
+    displayConsecutiveAcks_ = 0;
     displayPresent_ = true;
 
-    // Confirmed stable. Display forgot everything while it was off - custom chars, its whole DDRAM - so
-    // invalidate the render buffer; the caller reloads the current screen's symbols and forces a redraw.
+    // Display was absent and has now acked stably - it forgot everything (CGRAM/DDRAM), so re-run its init
+    // sequence and invalidate the render buffer; the caller reloads the current screen's symbols and forces
+    // a redraw.
+    lcd.begin(&wire_);
+    lcd.display();
+    lcd.backlight();
     clear();
     Serial.println(F("DISPLAY recovery confirmed, forcing redraw"));
     return true;

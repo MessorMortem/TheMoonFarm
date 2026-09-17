@@ -17,20 +17,12 @@
 #error "DISPLAY_HEALTH_CHECK_INTERVAL_MS must be greater than 0"
 #endif
 
-#ifndef DISPLAY_SETTLE_MS
-#define DISPLAY_SETTLE_MS 5000UL
+#ifndef DISPLAY_PRESENT_CONFIRM_COUNT
+#define DISPLAY_PRESENT_CONFIRM_COUNT 2
 #endif
 
-#if DISPLAY_SETTLE_MS <= 0
-#error "DISPLAY_SETTLE_MS must be greater than 0"
-#endif
-
-#ifndef DISPLAY_ABSENT_DEBOUNCE_COUNT
-#define DISPLAY_ABSENT_DEBOUNCE_COUNT 3
-#endif
-
-#if DISPLAY_ABSENT_DEBOUNCE_COUNT <= 0
-#error "DISPLAY_ABSENT_DEBOUNCE_COUNT must be greater than 0"
+#if DISPLAY_PRESENT_CONFIRM_COUNT <= 0
+#error "DISPLAY_PRESENT_CONFIRM_COUNT must be greater than 0"
 #endif
 
 #ifndef LCD_ROWS
@@ -91,8 +83,9 @@ public:
     void update(bool force = false);
 
     // Detects the display losing/regaining I2C ACK (e.g. it has separate power from the ESP32 and wasn't powered
-    // at boot). Call once per UI tick. Returns true exactly when the display just came back, after re-running its
-    // init sequence and invalidating the render buffer — the caller must reload symbols and force a full redraw.
+    // at boot). Call once per UI tick. Once ACK has been seen on DISPLAY_PRESENT_CONFIRM_COUNT consecutive polls,
+    // re-runs the init sequence and invalidates the render buffer, returning true — the caller must reload symbols
+    // and force a full redraw.
     bool pollDisplayHealth(unsigned long now);
 
     void createChar(uint8_t memory_location, uint8_t charmap[]) const;
@@ -127,8 +120,7 @@ private:
 
     bool displayPresent_ = true;
     unsigned long lastDisplayCheckAt_ = 0;
-    unsigned long displayAckStreakStartAt_ = 0;
-    uint8_t displayConsecutiveNacks_ = 0;
+    uint8_t displayConsecutiveAcks_ = 0;
 
     uint8_t currentScreen[LCD_COLS*LCD_ROWS]{};
     uint8_t pendingScreen[LCD_COLS*LCD_ROWS]{};
