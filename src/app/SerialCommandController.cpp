@@ -423,13 +423,7 @@ void SerialCommandController::printReadActuators_() const {
 
     RelayState activeRelays = farm_.testingControl.modeEnabled ? farm_.testingControl.relays : farm_.relays;
     if (!farm_.testingControl.modeEnabled) {
-        const bool hasBlockingHumidifierError =
-            isErrorPresent(farm_.errorLog, ErrorCode::DhtIntakeReadFailed) ||
-            isErrorPresent(farm_.errorLog, ErrorCode::DhtPlantReadFailed) ||
-            isErrorPresent(farm_.errorLog, ErrorCode::DhtIntakeImplausible) ||
-            isErrorPresent(farm_.errorLog, ErrorCode::DhtPlantImplausible) ||
-            isErrorPresent(farm_.errorLog, ErrorCode::HumidifierUnderperformance);
-        if (!farm_.climateTargets.humidityControlEnabled || hasBlockingHumidifierError) {
+        if (!farm_.climateTargets.humidityControlEnabled || hasBlockingHumidifierError(farm_.errorLog)) {
             activeRelays.humidifierEnabled = false;
         }
     }
