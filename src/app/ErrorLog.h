@@ -62,7 +62,6 @@ inline int8_t addError(ErrorLogState& log, const ErrorCode code, const bool pres
     if (existing >= 0) {
         ErrorLogState::Entry& entry = log.entries[static_cast<uint8_t>(existing)];
         entry.present = present;
-        entry.lastSeenAt = lastSeenAt;
         return existing;
     }
 
@@ -86,8 +85,7 @@ inline int8_t addError(ErrorLogState& log, const ErrorCode code, const bool pres
 inline bool updateErrorByIndex(
     ErrorLogState& log,
     const uint8_t index,
-    const bool present,
-    const uint32_t lastSeenAt
+    const bool present
 ) {
     ErrorLogState::Entry* entry = getErrorByIndex(log, index);
     if (entry == nullptr) {
@@ -95,15 +93,13 @@ inline bool updateErrorByIndex(
     }
 
     entry->present = present;
-    entry->lastSeenAt = lastSeenAt;
     return true;
 }
 
 inline bool updateErrorByCode(
     ErrorLogState& log,
     const ErrorCode code,
-    const bool present,
-    const uint32_t lastSeenAt
+    const bool present
 ) {
     ErrorLogState::Entry* entry = getErrorByCode(log, code);
     if (entry == nullptr) {
@@ -111,7 +107,6 @@ inline bool updateErrorByCode(
     }
 
     entry->present = present;
-    entry->lastSeenAt = lastSeenAt;
     return true;
 }
 
@@ -159,7 +154,7 @@ inline int8_t upsertError(
 ) {
     const int8_t existing = findErrorEntryIndex(log, code);
     if (existing >= 0) {
-        updateErrorByIndex(log, static_cast<uint8_t>(existing), present, lastSeenAt);
+        updateErrorByIndex(log, static_cast<uint8_t>(existing), present);
         return existing;
     }
     return addError(log, code, present, lastSeenAt);
@@ -178,6 +173,14 @@ inline void clearAllErrors(ErrorLogState& log) {
     for (uint8_t i = 0; i < ErrorLogState::capacity; ++i) {
         log.entries[i] = ErrorLogState::Entry{};
     }
+}
+
+inline bool hasBlockingHumidifierError(const ErrorLogState& log) {
+    return isErrorPresent(log, ErrorCode::DhtIntakeReadFailed) ||
+           isErrorPresent(log, ErrorCode::DhtPlantReadFailed) ||
+           isErrorPresent(log, ErrorCode::DhtIntakeImplausible) ||
+           isErrorPresent(log, ErrorCode::DhtPlantImplausible) ||
+           isErrorPresent(log, ErrorCode::HumidifierUnderperformance);
 }
 
 #endif //THEMOONFARM_ERRORLOG_H
