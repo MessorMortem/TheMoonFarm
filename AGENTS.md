@@ -360,7 +360,26 @@ Renderer capabilities:
 - `print(...)` with `printf` formatting,
 - aligned and centered text,
 - blinking ranges relative to the formatted string before alignment,
-- marquee scrolling.
+- marquee scrolling,
+- display power-loss recovery (see below).
+
+Display power-loss recovery:
+
+- The LCD can be on a separate power rail from the ESP32 (e.g. ESP32 running on USB while the board's external PSU is
+  off) and may not be powered when `lcd.begin()`/`lcd.display()`/`lcd.backlight()` first run in `main.cpp`'s
+  `setup()`. Those calls don't fail loudly - the I2C writes are simply not acked and the display stays uninitialized
+  until it later gets power, at which point it powers up in the HD44780 controller's own reset state, never having
+  received the init sequence.
+- `ScreenRenderer::pollDisplayHealth(now)` probes I2C ack on `BoardConfig::lcdAddress` roughly every
+  `DISPLAY_HEALTH_CHECK_INTERVAL_MS` (1s default) and detects the present/absent transition. `UI::loop()` calls it
+  every tick; on a false-to-true transition it re-runs `lcd.begin()/display()/backlight()` and invalidates the
+  render buffer (custom chars in CGRAM and all DDRAM content are lost when the display loses power, so a plain
+  redraw of unchanged-looking content would otherwise be silently skipped by the diffing buffer). The caller
+  (`UI::loop()`) must then call `loadSymbols()` and force a re-render on the current screen - `pollDisplayHealth`
+  returning `true` is the signal to do that.
+- This only covers a clean "was unpowered, now powered" transition via I2C ack/nack. It does not attempt I2C bus
+  lockup recovery (e.g. a slave left mid-transaction with SDA held low), which would need a manual clock-out sequence
+  and is a separate, harder problem.
 
 Blinking:
 
