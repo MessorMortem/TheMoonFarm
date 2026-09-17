@@ -1,0 +1,16 @@
+# KiCad's own backup/history mechanisms — these duplicate what git already gives us.
+# Left on disk on purpose; not tracked to avoid repo bloat. Safe to delete locally once
+# you trust the git history, but that's your call (see their own READMEs).
+TheMoonFarm-KiCad-backups/
+.history/
+
+# KiCad editor backup/cache files
+*.bak
+_autosave-*
+*.kicad_sch-bak
+*.kicad_pcb-bak
+*.lck
+fp-info-cache
+
+# Project-local settings (per-user UI state: open sheets, zoom, hidden layers — not shared)
+*.kicad_prl
