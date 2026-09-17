@@ -112,17 +112,19 @@ bool ScreenRenderer::pollDisplayHealth(const unsigned long now) {
 
     displayConsecutiveNacks_ = 0;
     if (displayAckStreakStartAt_ == 0) {
+        // First ack after being absent (past the nack-debounce above): (re)run the init sequence exactly
+        // once now - HD44780's own "Initializing by Instruction" sequence resynchronizes a controller left
+        // in an unknown/partial state - then just wait out the settle window without touching the display
+        // again. lcd.begin() physically clears the screen each time it runs, so repeating it on every poll
+        // for the whole settle window was visibly disruptive (a blink per second) for no real benefit once
+        // the first attempt already lands correctly.
         displayAckStreakStartAt_ = now;
-        Serial.println(F("DISPLAY ack regained, retrying init"));
+        lcd.begin(&wire_);
+        lcd.display();
+        lcd.backlight();
+        Serial.println(F("DISPLAY ack regained, re-initialized once, confirming stability"));
+        return false;
     }
-
-    // Keep re-sending the raw init sequence on every poll while ack holds, even before we trust it enough
-    // to force a full UI redraw. The HD44780's own "Initializing by Instruction" sequence is specifically
-    // designed to be safe to repeat and resynchronize a controller left in an unknown/partial state - so
-    // this is cheap insurance against the bus/level-shifter not truly being stable on the very first ack.
-    lcd.begin(&wire_);
-    lcd.display();
-    lcd.backlight();
 
     if (now - displayAckStreakStartAt_ < DISPLAY_SETTLE_MS) {
         return false;
