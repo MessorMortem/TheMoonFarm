@@ -151,6 +151,15 @@ Fan PWM:
 - duty is inverted in `pwmTicksFromDuty_()`,
 - `setIntakeFanDuty_()` and `setExhaustFanDuty_()` write LEDC duty values.
 
+Fan tachometer interrupts:
+
+- `handleIntakeTachInterrupt_()`/`handleExhaustTachInterrupt_()` are attached via `attachInterrupt(...)` and marked
+  `IRAM_ATTR` — required on ESP32 so the handler stays valid when the SPI flash cache is briefly disabled during a
+  flash/NVS write (e.g. `EepromStorage::sync()`).
+- the pulse counters they increment are protected by a `portMUX_TYPE` spinlock (`portENTER_CRITICAL`/`_ISR`), not
+  `noInterrupts()/interrupts()` — on ESP32's dual-core Arduino core those only mask the currently executing core, not
+  the other one the ISR might be serviced on. Any new interrupt-shared state should follow the same pattern.
+
 Soil moisture sensor:
 
 - powered analog sensor board is enabled only for a measurement cycle, then powered back off to reduce corrosion,
@@ -292,13 +301,19 @@ Rules:
 
 Use helpers in `src/app/ErrorLog.h`:
 
-- `addError(...)`: deduplicates by code; if code exists, updates the existing entry.
-- `upsertError(...)`: add or update.
-- `raiseError(...)`: present=true and updates last seen time.
+- `addError(...)`: deduplicates by code; if code exists, updates `present` only — `lastSeenAt` is set once, when the
+  entry is first created, and is never overwritten afterward. This is what keeps `lastSeenAt` a first-detected
+  timestamp (see "Error timestamp semantics" below).
+- `upsertError(...)`: add or update, same `lastSeenAt` behavior as `addError`.
+- `raiseError(...)`: present=true; same `lastSeenAt` behavior — use `setErrorLastSeenByCode(...)` if you actually need
+  to change an existing entry's timestamp.
 - `setErrorPresentByCode(...)`
 - `setErrorLastSeenByCode(...)`
 - `clearErrorPresentFlag(...)`
 - `clearAllErrors(...)`
+- `hasBlockingHumidifierError(...)`: the shared 5-way error check used by both `FarmController`'s actual relay
+  application and `SerialCommandController`'s debug echo — keep both call sites going through this helper rather than
+  re-deriving the condition.
 
 The error log intentionally behaves like an automotive diagnostic memory: an error can be not present but still
 remembered with its last seen timestamp.
@@ -427,10 +442,19 @@ request/response serial protocol described there. **This protocol is deprecated.
 
 ## Current Domain Design Intent
 
-Future control logic is expected to work like this:
+Fan control has two modes, selected by `ClimateTargets::temperatureControlEnabled` (`updateFanControlMode_()` in
+`FarmController`):
 
-- if temperature control is disabled, fan duties follow `ManualFanSettings`,
-- if temperature control is enabled, algorithmic fan duties should be adjusted to keep temperature in target range,
+- disabled (current default): fan duty follows `ManualFanSettings` — a static, user-set duty per fan, no automatic
+  adjustment.
+- enabled: algorithmic fan duty should be adjusted to keep temperature in target range. **Not implemented yet** —
+  `updateFanControlMode_()` currently leaves `farm.fanStatus.*Duty` untouched in this mode.
+
+Testing mode overrides whichever of these (manual or algorithmic) is currently in effect, the same as it overrides
+relays — see "Testing Mode Override".
+
+Future control logic, not yet implemented:
+
 - lamp follows schedule,
 - pump follows watering schedule,
 - humidifier follows humidity control targets.
