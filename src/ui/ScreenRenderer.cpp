@@ -51,20 +51,23 @@ void ScreenRenderer::tickMarquee(Marquee& marquee, const char* text, const uint8
 }
 
 void ScreenRenderer::init() {
-    // Always run the real init here, even if the display already acked: main.cpp's earlier unconditional
-    // lcd.begin()/display()/backlight() call may have run before the display's rail had actually stabilized
-    // (or before it had power at all), so its effect can't be trusted just because the bus responds now.
+    // Run the real init here, same as always. But don't trust a single post-init probe to mean "confirmed
+    // working" - a false-positive ack (PCF8574 already responding while the HD44780/level-shifter rail is
+    // still settling from the same power event that may have just reset the ESP32) would otherwise mark
+    // displayPresent_ true immediately, and pollDisplayHealth()'s retry/settle logic only ever engages on a
+    // false-to-true transition - so a lucky-but-wrong ack here would skip all of that protection for the
+    // rest of the boot. Always start "unconfirmed" and let pollDisplayHealth() be the single source of
+    // truth for display health, even right at boot.
     lcd.begin(&wire_);
     lcd.display();
     lcd.backlight();
     lcd.clear();
 
-    displayPresent_ = probeDisplayPresent_();
+    displayPresent_ = false;
     lastDisplayCheckAt_ = millis();
     displayAckStreakStartAt_ = 0;
     displayConsecutiveNacks_ = 0;
-    Serial.print(F("DISPLAY INIT, initial ack="));
-    Serial.println(displayPresent_ ? 1 : 0);
+    Serial.println(F("DISPLAY INIT, deferring confirmation to health poll"));
 
     memset(currentScreen, ' ', sizeof(currentScreen));
     memset(pendingScreen, ' ', sizeof(pendingScreen));
