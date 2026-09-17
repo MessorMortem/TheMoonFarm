@@ -45,11 +45,19 @@ When a change affects behavior, architecture, state shape, protocol contracts, l
 the relevant documentation in the same task. Keep `AGENTS.md` and feature-specific docs (for example
 `docs/serial-api.md`) aligned with the current implementation so future agents and tools can rely on them.
 
+**Pin/wiring changes are part of this rule.** `src/app/BoardConfig.h` and the KiCad hardware project
+(`hardware/TheMoonFarm-KiCad/`) are separate artifacts that can silently drift apart — this already happened once
+(`CLOCK_RST` was wired to the wrong GPIO in the schematic). Any change to a `BoardConfig.h` pin constant or to a
+schematic net's GPIO assignment must be cross-checked against the other side and reflected in `docs/pinout.md` in the
+same task. Do not leave `docs/pinout.md` stale, and do not mark a row "verified" without actually checking both
+sides.
+
 ## Directory Map
 
 - `src/main.cpp`: global object wiring, Arduino `setup()` and `loop()`.
-- `src/app/`: application state, board pin/config constants, EEPROM persistence, error codes/log helpers, and the
-  deprecated `SerialCommandController` debug interface (see "Serial API Status (Deprecated)").
+- `src/app/`: application state, board pin/config constants (`BoardConfig.h`, see `docs/pinout.md` for the
+  cross-checked pin table), EEPROM persistence, error codes/log helpers, and the deprecated `SerialCommandController`
+  debug interface (see "Serial API Status (Deprecated)").
 - `src/domain/`: hardware-facing controller (`FarmController`).
 - `src/core/`: button handling and adjustment repeat helpers.
 - `src/ui/`: screen base class, LCD renderer, UI navigation/router, icons.
@@ -58,6 +66,11 @@ the relevant documentation in the same task. Keep `AGENTS.md` and feature-specif
   dependencies are declared in `platformio.ini` under `lib_deps` and fetched by PlatformIO into `.pio/libdeps/`
   (build cache, not source-controlled). Do not vendor library source into this repo — stale vendored copies and
   duplicate legacy library folders were previously removed from the project root for this reason.
+- `hardware/TheMoonFarm-KiCad/`: the board's KiCad schematic/PCB/footprints/3D models. See its own `.gitignore` for
+  what's intentionally excluded (KiCad's own backup/history mechanisms, editor cache files, per-user project-local
+  settings).
+- `docs/pinout.md`: single source of truth for ESP32 GPIO assignments, cross-checked between `BoardConfig.h` and the
+  KiCad schematic. Some rows are marked open pending physical/human confirmation — don't treat those as settled.
 
 ## Runtime Flow
 
@@ -134,6 +147,11 @@ Important relay detail:
 
 - `relayLevel_(true)` returns `LOW`,
 - `relayLevel_(false)` returns `HIGH`.
+
+⚠️ **This contradicts the current `BoardConfig.h` values** (`relayOnLevel = HIGH`, `relayOffLevel = LOW`, which makes
+`relayLevel_(true)` actually return `HIGH`). One of the two is stale and this has not been resolved yet — see the
+open item in `docs/pinout.md`'s Relays section. Do not trust either description blindly; read the live
+`BoardConfig.h` value and confirm the physical behavior before relying on relay polarity.
 
 Fan PWM:
 
