@@ -4,8 +4,9 @@ Firmware + hardware for a self-built controlled grow-box: an ESP32 board driving
 sensors, PWM intake/exhaust fans with tach feedback, pump/humidifier/lamp relays, a powered soil moisture sensor, and
 an external DS1302 real-time clock.
 
-A serial text protocol is available for manual/debug use but is **deprecated** — the planned long-term control
-surface is a network API the ESP32 will expose for a future companion app (not built yet).
+A serial text protocol is available for manual/debug use but is **deprecated**. The planned long-term control surface
+is a network API (REST or, preferably, sockets) that the ESP32 will expose over Wi-Fi for a separate companion
+app — an Electron app or web app, not hosted on the device itself (not built yet).
 
 ## Repo layout
 

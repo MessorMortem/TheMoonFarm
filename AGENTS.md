@@ -391,9 +391,12 @@ Guidelines:
 request/response serial protocol described there. **This protocol is deprecated.**
 
 - It exists only as a manual/debug interface, not a product-facing control surface.
-- The intended long-term control interface is a **network API** exposed by the ESP32 (over Wi-Fi), to be consumed by
-  a future companion application. This network API does not exist yet and is planned future work; process and test
-  coverage for it are also expected to be introduced later.
+- The intended long-term control interface is a **network API** exposed by the ESP32 over Wi-Fi — REST or, preferably,
+  a socket-based protocol (e.g. WebSocket) for the always-on control/telemetry link. This network API does not exist
+  yet and is planned future work; process and test coverage for it are also expected to be introduced later.
+- The control UI for this API is a separate client application (e.g. an Electron app or a web app) that talks to the
+  ESP32 over the local network — it does not run on the device itself. This is in addition to, not a replacement for,
+  the on-device LCD/button UI (`src/ui/`).
 - Do not extend the serial protocol: no new commands, `READ`/`WRITE` scopes, or setting keys. Bug fixes that keep it
   functional for debugging are fine.
 - When the network API is designed and implemented, fully removing the serial protocol must be an explicit, tracked
