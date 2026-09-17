@@ -370,16 +370,21 @@ Display power-loss recovery:
   doesn't fail loudly - the I2C writes are simply not acked - so it stays uninitialized until it later gets power, at
   which point it powers up in the HD44780 controller's own reset state, never having received the init sequence.
 - `ScreenRenderer::init()` is the single place that runs `lcd.begin()/display()/backlight()`; `main.cpp` does not
-  call these itself. `init()` always runs them unconditionally (even if the display already acks), because acking
-  now doesn't prove an *earlier* init attempt actually landed - don't reintroduce a redundant call elsewhere and
-  assume presence at that point means "already correctly initialized".
-- `ScreenRenderer::pollDisplayHealth(now)` probes I2C ack on `BoardConfig::lcdAddress` roughly every
-  `DISPLAY_HEALTH_CHECK_INTERVAL_MS` (1s default). `UI::loop()` calls it every tick. On an absent-to-present
-  transition it does **not** trust a single ack: on this board the display sits behind a level shifter
-  (`hardware/TheMoonFarm-KiCad/level_shifter_5_3_3.kicad_sch`) whose own rail is also ramping up when external power
-  is applied, so the I2C expander (PCF8574) can start acking - or ack intermittently - before the HD44780 controller
-  behind it is actually able to receive commands reliably. It requires `DISPLAY_PRESENT_CONFIRM_COUNT` (2 default)
-  consecutive successful polls before trusting it; any nack in between resets that streak to zero.
+  call these itself. It then confirms presence **synchronously, right there in `setup()`**, before any screen
+  content is drawn: it probes ack, and if present, blocks (`delay(DISPLAY_HEALTH_CHECK_INTERVAL_MS)`) and probes
+  again, repeated for `DISPLAY_PRESENT_CONFIRM_COUNT` (2 default) consecutive successes - the same confidence check
+  `pollDisplayHealth()` uses at runtime, just done inline before anything is rendered. This means the common case
+  (display was actually fine at boot) never needs a later, visible re-clear once real content is already showing.
+  If any probe in that loop nacks, it stops early and leaves `displayPresent_ = false` - genuinely absent, no point
+  waiting further here - and `pollDisplayHealth()` picks it up later in `UI::loop()` whenever it actually appears.
+- `ScreenRenderer::pollDisplayHealth(now)` runs the same kind of check on an ongoing basis: it probes I2C ack on
+  `BoardConfig::lcdAddress` roughly every `DISPLAY_HEALTH_CHECK_INTERVAL_MS`, called every `UI::loop()` tick. On an
+  absent-to-present transition it does **not** trust a single ack: on this board the display sits behind a level
+  shifter (`hardware/TheMoonFarm-KiCad/level_shifter_5_3_3.kicad_sch`) whose own rail is also ramping up when
+  external power is applied, so the I2C expander (PCF8574) can start acking - or ack intermittently - before the
+  HD44780 controller behind it is actually able to receive commands reliably. It requires the same
+  `DISPLAY_PRESENT_CONFIRM_COUNT` consecutive successful polls before trusting it; any nack in between resets that
+  streak to zero.
 - Once that streak is met, it re-runs `lcd.begin()/display()/backlight()` and invalidates the render buffer (custom
   chars in CGRAM and all DDRAM content are lost when the display loses power, so a plain redraw of unchanged-looking
   content would otherwise be silently skipped by the diffing buffer) **in the same step**, then reports success.
@@ -387,11 +392,14 @@ Display power-loss recovery:
   there's no separate "init once, then wait longer before trusting it" phase - that was tried and just added latency
   with no benefit. The caller (`UI::loop()`) must then call `loadSymbols()` and force a re-render on the current
   screen - `pollDisplayHealth` returning `true` is the signal to do that.
-- This state machine logs to `Serial` (`DISPLAY lost ack` / `DISPLAY recovery confirmed, forcing redraw`). Real
-  hardware testing (see git history) drove this design through a few iterations - a one-shot probe in `init()` that
-  could falsely mark the display confirmed and skip recovery entirely, and a "re-init on every poll while waiting"
-  version that caused needless repeated blinking - before landing on this simpler single-counter, act-once-confirmed
-  version. If recovery still looks wrong, check the serial log first instead of guessing at new timing constants.
+- This state machine logs to `Serial` (`DISPLAY INIT, confirmed present=<0|1>` / `DISPLAY lost ack` / `DISPLAY
+  recovery confirmed, forcing redraw`). Real hardware testing (see git history) drove this design through a few
+  iterations - a one-shot probe in `init()` that could falsely mark the display confirmed and skip recovery
+  entirely, a "re-init on every poll while waiting" runtime version that caused needless repeated blinking, and an
+  earlier version of this same synchronous boot-time check that deferred confirmation to the async poll loop and
+  caused a needless second visible redraw a couple seconds into every single boot, even when nothing was wrong -
+  before landing on this version. If recovery still looks wrong, check the serial log first instead of guessing at
+  new timing constants.
 - This only covers a clean "was unpowered, now powered" transition via I2C ack/nack. It does not attempt I2C bus
   lockup recovery (e.g. a slave left mid-transaction with SDA held low), which would need a manual clock-out sequence
   and is a separate, harder problem.
