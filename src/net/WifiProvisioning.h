@@ -20,9 +20,16 @@ public:
     bool isConnected() const;
     bool isPortalActive();
     IPAddress localIp() const;
+    const char* deviceName() const;
 
 private:
-    static constexpr const char* apName_ = "TheMoonFarm-Setup";
+    static constexpr const char* deviceNamePrefix_ = "MoonController";
+
+    // Station hostname (shown in router client lists) and the setup AP's SSID, both derived from
+    // this chip's MAC so every physical device gets a stable, unique name with no extra storage -
+    // e.g. "MoonController-F53A68" / "MoonController-F53A68-Setup". Filled in init().
+    char deviceName_[24]{};
+    char apName_[32]{};
 
     WiFiManager wifiManager_;
 };
