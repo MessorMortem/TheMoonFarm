@@ -18,11 +18,19 @@
 #endif
 
 #ifndef DISPLAY_SETTLE_MS
-#define DISPLAY_SETTLE_MS 500UL
+#define DISPLAY_SETTLE_MS 5000UL
 #endif
 
 #if DISPLAY_SETTLE_MS <= 0
 #error "DISPLAY_SETTLE_MS must be greater than 0"
+#endif
+
+#ifndef DISPLAY_ABSENT_DEBOUNCE_COUNT
+#define DISPLAY_ABSENT_DEBOUNCE_COUNT 3
+#endif
+
+#if DISPLAY_ABSENT_DEBOUNCE_COUNT <= 0
+#error "DISPLAY_ABSENT_DEBOUNCE_COUNT must be greater than 0"
 #endif
 
 #ifndef LCD_ROWS
@@ -119,7 +127,8 @@ private:
 
     bool displayPresent_ = true;
     unsigned long lastDisplayCheckAt_ = 0;
-    unsigned long displayAckSinceAt_ = 0;
+    unsigned long displayAckStreakStartAt_ = 0;
+    uint8_t displayConsecutiveNacks_ = 0;
 
     uint8_t currentScreen[LCD_COLS*LCD_ROWS]{};
     uint8_t pendingScreen[LCD_COLS*LCD_ROWS]{};

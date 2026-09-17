@@ -61,7 +61,10 @@ void ScreenRenderer::init() {
 
     displayPresent_ = probeDisplayPresent_();
     lastDisplayCheckAt_ = millis();
-    displayAckSinceAt_ = 0;
+    displayAckStreakStartAt_ = 0;
+    displayConsecutiveNacks_ = 0;
+    Serial.print(F("DISPLAY INIT, initial ack="));
+    Serial.println(displayPresent_ ? 1 : 0);
 
     memset(currentScreen, ' ', sizeof(currentScreen));
     memset(pendingScreen, ' ', sizeof(pendingScreen));
@@ -82,38 +85,53 @@ bool ScreenRenderer::pollDisplayHealth(const unsigned long now) {
 
     const bool present = probeDisplayPresent_();
 
-    if (!present) {
-        displayPresent_ = false;
-        displayAckSinceAt_ = 0;
-        return false;
-    }
-
     if (displayPresent_) {
+        if (!present) {
+            displayPresent_ = false;
+            displayAckStreakStartAt_ = 0;
+            displayConsecutiveNacks_ = 0;
+            Serial.println(F("DISPLAY lost ack"));
+        }
         return false;
     }
 
-    // The I2C expander (PCF8574) can start acking before the HD44780 controller behind it has actually
-    // finished settling after power-up - LCD_I2C::begin()'s own 50ms delay isn't necessarily enough margin
-    // on every board. Require ack to hold for a full settle window before trusting it and re-initializing,
-    // instead of reacting to the first ack seen.
-    if (displayAckSinceAt_ == 0) {
-        displayAckSinceAt_ = now;
-        return false;
-    }
-    if (now - displayAckSinceAt_ < DISPLAY_SETTLE_MS) {
+    if (!present) {
+        // Tolerate isolated nacks during a noisy power-up transition (e.g. through a level shifter whose
+        // own rail is also ramping) instead of restarting the settle window on every single blip.
+        if (displayConsecutiveNacks_ < 255) {
+            displayConsecutiveNacks_++;
+        }
+        if (displayConsecutiveNacks_ >= DISPLAY_ABSENT_DEBOUNCE_COUNT) {
+            displayAckStreakStartAt_ = 0;
+        }
         return false;
     }
 
-    displayAckSinceAt_ = 0;
-    displayPresent_ = true;
+    displayConsecutiveNacks_ = 0;
+    if (displayAckStreakStartAt_ == 0) {
+        displayAckStreakStartAt_ = now;
+        Serial.println(F("DISPLAY ack regained, retrying init"));
+    }
 
-    // Display just regained I2C ack (e.g. it has separate power and was off at boot or briefly lost power).
-    // It forgot everything - custom chars, its whole DDRAM - so re-run its init sequence and force the render
-    // buffer to treat every cell as changed; the caller reloads the current screen's symbols and re-renders.
+    // Keep re-sending the raw init sequence on every poll while ack holds, even before we trust it enough
+    // to force a full UI redraw. The HD44780's own "Initializing by Instruction" sequence is specifically
+    // designed to be safe to repeat and resynchronize a controller left in an unknown/partial state - so
+    // this is cheap insurance against the bus/level-shifter not truly being stable on the very first ack.
     lcd.begin(&wire_);
     lcd.display();
     lcd.backlight();
+
+    if (now - displayAckStreakStartAt_ < DISPLAY_SETTLE_MS) {
+        return false;
+    }
+
+    displayAckStreakStartAt_ = 0;
+    displayPresent_ = true;
+
+    // Confirmed stable. Display forgot everything while it was off - custom chars, its whole DDRAM - so
+    // invalidate the render buffer; the caller reloads the current screen's symbols and forces a redraw.
     clear();
+    Serial.println(F("DISPLAY recovery confirmed, forcing redraw"));
     return true;
 }
 
