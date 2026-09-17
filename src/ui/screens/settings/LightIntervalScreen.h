@@ -1,28 +1,20 @@
 #ifndef THEMOONFARM_LIGHTINTERVALSCREEN_H
 #define THEMOONFARM_LIGHTINTERVALSCREEN_H
 
-#include "core/AdjustmentRepeat.h"
-#include "ui/Screen.h"
+#include "ui/RepeatAdjustableScreen.h"
 #include "ui/Icons.h"
 
-class LightIntervalScreen : public Screen {
+class LightIntervalScreen : public RepeatAdjustableScreen {
 public:
     explicit LightIntervalScreen(ScreenRenderer& screenRenderer, FarmState& farmState, UiState& uiState)
-        : Screen(screenRenderer, farmState, uiState) {
+        : RepeatAdjustableScreen(screenRenderer, farmState, uiState) {
     }
 
     void loadSymbols() override;
 
     void enter() override;
-    void tick() override;
     void render() override;
 
-    void onUpPress() override;
-    void onDownPress() override;
-    void onUpRelease() override;
-    void onDownRelease() override;
-    void onUpClick() override;
-    void onDownClick() override;
     void onConfirmClick() override;
     void onConfirmLongPress() override;
     void onCancelClick() override;
@@ -39,10 +31,9 @@ private:
     static uint8_t minuteFromMinuteOfDay_(uint16_t minuteOfDay);
     static uint16_t minuteOfDayFromParts_(uint8_t hour, uint8_t minute);
 
-    void applyDelta_(int8_t delta);
+    void applyDelta_(int8_t delta) override;
     void save_() const;
 
-    AdjustmentRepeat repeat_;
     Field selectedField_ = Field::StartHour;
     uint8_t startHour_ = 0;
     uint8_t startMinute_ = 0;

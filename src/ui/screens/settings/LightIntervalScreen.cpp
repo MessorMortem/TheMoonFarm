@@ -35,13 +35,6 @@ void LightIntervalScreen::enter() {
     activeBlink_ = &startHourBlink_;
 }
 
-void LightIntervalScreen::tick() {
-    const int8_t delta = repeat_.consume(millis());
-    if (delta != 0) {
-        applyDelta_(delta);
-    }
-}
-
 void LightIntervalScreen::render() {
     renderer.printCentered(0, 0, 16, "\x08 LIGHT INTERVAL");
 
@@ -50,30 +43,6 @@ void LightIntervalScreen::render() {
     } else {
         renderer.printCentered(0, 1, 16, "%02u:%02u-%02u:%02u", startHour_, startMinute_, endHour_, endMinute_);
     }
-}
-
-void LightIntervalScreen::onUpPress() {
-    repeat_.start(-1);
-}
-
-void LightIntervalScreen::onDownPress() {
-    repeat_.start(1);
-}
-
-void LightIntervalScreen::onUpRelease() {
-    repeat_.stop(-1);
-}
-
-void LightIntervalScreen::onDownRelease() {
-    repeat_.stop(1);
-}
-
-void LightIntervalScreen::onUpClick() {
-    applyDelta_(-1);
-}
-
-void LightIntervalScreen::onDownClick() {
-    applyDelta_(1);
 }
 
 void LightIntervalScreen::onConfirmClick() {

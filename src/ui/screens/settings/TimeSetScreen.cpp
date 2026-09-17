@@ -33,42 +33,11 @@ void TimeSetScreen::enter() {
     minuteBlink_ = ScreenRenderer::createBlinking(3, 2);
 }
 
-void TimeSetScreen::tick() {
-    const int8_t delta = repeat_.consume(millis());
-    if (delta != 0) {
-        applyDelta_(delta);
-    }
-}
-
 void TimeSetScreen::render() {
     renderer.printCentered(0, 0, 16, "\x08 CURRENT TIME");
 
     const ScreenRenderer::Blinking& activeBlink = selectedField_ == Field::Hour ? hourBlink_ : minuteBlink_;
     renderer.printCentered(0, 1, 16, activeBlink, "%02u:%02u", hour_, minute_);
-}
-
-void TimeSetScreen::onUpPress() {
-    repeat_.start(-1);
-}
-
-void TimeSetScreen::onDownPress() {
-    repeat_.start(1);
-}
-
-void TimeSetScreen::onUpRelease() {
-    repeat_.stop(-1);
-}
-
-void TimeSetScreen::onDownRelease() {
-    repeat_.stop(1);
-}
-
-void TimeSetScreen::onUpClick() {
-    applyDelta_(-1);
-}
-
-void TimeSetScreen::onDownClick() {
-    applyDelta_(1);
 }
 
 void TimeSetScreen::onConfirmClick() {

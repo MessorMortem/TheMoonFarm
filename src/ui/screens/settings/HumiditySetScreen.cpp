@@ -24,13 +24,6 @@ void HumiditySetScreen::enter() {
     max_ = farm.climateTargets.humidityMaxPercent;
 }
 
-void HumiditySetScreen::tick() {
-    const int8_t delta = repeat_.consume(millis());
-    if (delta != 0) {
-        applyDelta_(delta);
-    }
-}
-
 void HumiditySetScreen::render() {
     renderer.printCentered(0, 0, 16, "\x08 HUMIDITY CTRL");
 
@@ -65,34 +58,8 @@ void HumiditySetScreen::render() {
     renderer.printCentered(0, 1, 16, blinking, "%s %u-%u%%", modeText, min_, max_);
 }
 
-void HumiditySetScreen::onUpPress() {
-    if (selectedField_ == Field::Enabled) {
-        return;
-    }
-    repeat_.start(-1);
-}
-
-void HumiditySetScreen::onDownPress() {
-    if (selectedField_ == Field::Enabled) {
-        return;
-    }
-    repeat_.start(1);
-}
-
-void HumiditySetScreen::onUpRelease() {
-    repeat_.stop(-1);
-}
-
-void HumiditySetScreen::onDownRelease() {
-    repeat_.stop(1);
-}
-
-void HumiditySetScreen::onUpClick() {
-    applyDelta_(-1);
-}
-
-void HumiditySetScreen::onDownClick() {
-    applyDelta_(1);
+bool HumiditySetScreen::isCurrentFieldRepeatable() const {
+    return selectedField_ != Field::Enabled;
 }
 
 void HumiditySetScreen::onConfirmClick() {

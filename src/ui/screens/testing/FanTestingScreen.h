@@ -1,28 +1,20 @@
 #ifndef THEMOONFARM_FANTESTINGSCREEN_H
 #define THEMOONFARM_FANTESTINGSCREEN_H
 
-#include "core/AdjustmentRepeat.h"
-#include "ui/Screen.h"
+#include "ui/RepeatAdjustableScreen.h"
 #include "ui/Icons.h"
 
-class FanTestingScreen : public Screen {
+class FanTestingScreen : public RepeatAdjustableScreen {
 public:
     explicit FanTestingScreen(ScreenRenderer& screenRenderer, FarmState& farmState, UiState& uiState)
-        : Screen(screenRenderer, farmState, uiState) {
+        : RepeatAdjustableScreen(screenRenderer, farmState, uiState) {
     }
 
     void loadSymbols() override;
 
     void enter() override;
-    void tick() override;
     void render() override;
 
-    void onUpPress() override;
-    void onDownPress() override;
-    void onUpRelease() override;
-    void onDownRelease() override;
-    void onUpClick() override;
-    void onDownClick() override;
     void onConfirmClick() override;
     void onCancelClick() override;
 
@@ -33,9 +25,7 @@ private:
     uint16_t selectedRpm_() const;
     const char* selectedLabel_() const;
     ScreenRenderer::Blinking dutyBlink_() const;
-    void applyDutyDelta_(int8_t delta);
-
-    AdjustmentRepeat repeat_;
+    void applyDelta_(int8_t delta) override;
 };
 
 #endif //THEMOONFARM_FANTESTINGSCREEN_H

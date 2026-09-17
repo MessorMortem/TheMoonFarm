@@ -21,13 +21,6 @@ void TemperatureSetScreen::enter() {
     max_ = farm.climateTargets.temperatureMaxC;
 }
 
-void TemperatureSetScreen::tick() {
-    const int8_t delta = repeat_.consume(millis());
-    if (delta != 0) {
-        applyDelta_(delta);
-    }
-}
-
 void TemperatureSetScreen::render() {
     renderer.printCentered(0, 0, 16, "TEMPERATURE CTRL");
 
@@ -60,34 +53,8 @@ void TemperatureSetScreen::render() {
     renderer.printCentered(0, 1, 16, blinking, "%s %u-%u\x08", modeText, min_, max_);
 }
 
-void TemperatureSetScreen::onUpPress() {
-    if (selectedField_ == Field::Enabled) {
-        return;
-    }
-    repeat_.start(-1);
-}
-
-void TemperatureSetScreen::onDownPress() {
-    if (selectedField_ == Field::Enabled) {
-        return;
-    }
-    repeat_.start(1);
-}
-
-void TemperatureSetScreen::onUpRelease() {
-    repeat_.stop(-1);
-}
-
-void TemperatureSetScreen::onDownRelease() {
-    repeat_.stop(1);
-}
-
-void TemperatureSetScreen::onUpClick() {
-    applyDelta_(-1);
-}
-
-void TemperatureSetScreen::onDownClick() {
-    applyDelta_(1);
+bool TemperatureSetScreen::isCurrentFieldRepeatable() const {
+    return selectedField_ != Field::Enabled;
 }
 
 void TemperatureSetScreen::onConfirmClick() {

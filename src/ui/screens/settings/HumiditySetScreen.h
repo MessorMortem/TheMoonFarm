@@ -1,28 +1,20 @@
 #ifndef THEMOONFARM_HUMIDITYSETSCREEN_H
 #define THEMOONFARM_HUMIDITYSETSCREEN_H
 
-#include "core/AdjustmentRepeat.h"
-#include "ui/Screen.h"
+#include "ui/RepeatAdjustableScreen.h"
 #include "ui/Icons.h"
 
-class HumiditySetScreen : public Screen {
+class HumiditySetScreen : public RepeatAdjustableScreen {
 public:
     explicit HumiditySetScreen(ScreenRenderer& screenRenderer, FarmState& farmState, UiState& uiState)
-        : Screen(screenRenderer, farmState, uiState) {
+        : RepeatAdjustableScreen(screenRenderer, farmState, uiState) {
     }
 
     void loadSymbols() override;
 
     void enter() override;
-    void tick() override;
     void render() override;
 
-    void onUpPress() override;
-    void onDownPress() override;
-    void onUpRelease() override;
-    void onDownRelease() override;
-    void onUpClick() override;
-    void onDownClick() override;
     void onConfirmClick() override;
     void onConfirmLongPress() override;
     void onCancelClick() override;
@@ -35,11 +27,11 @@ private:
     };
 
     static uint8_t clampValue_(int16_t value);
-    void applyDelta_(int8_t delta);
+    void applyDelta_(int8_t delta) override;
+    bool isCurrentFieldRepeatable() const override;
     void save_() const;
     const char* fieldLabel_() const;
 
-    AdjustmentRepeat repeat_;
     Field selectedField_ = Field::Enabled;
     bool enabled_ = false;
     uint8_t min_ = 0;

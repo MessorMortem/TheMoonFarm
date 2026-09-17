@@ -13,40 +13,9 @@ void ManualFanSetScreen::enter() {
     exhaustDuty_ = farm.manualFan.exhaustDuty;
 }
 
-void ManualFanSetScreen::tick() {
-    const int8_t delta = repeat_.consume(millis());
-    if (delta != 0) {
-        applyDutyDelta_(delta);
-    }
-}
-
 void ManualFanSetScreen::render() {
     renderer.printCentered(0, 0, 16, "\x08 MANUAL FAN");
     renderer.printCentered(0, 1, 16, dutyBlink_(), "%s %3u%%", selectedLabel_(), selectedDuty_());
-}
-
-void ManualFanSetScreen::onUpPress() {
-    repeat_.start(-1);
-}
-
-void ManualFanSetScreen::onDownPress() {
-    repeat_.start(1);
-}
-
-void ManualFanSetScreen::onUpRelease() {
-    repeat_.stop(-1);
-}
-
-void ManualFanSetScreen::onDownRelease() {
-    repeat_.stop(1);
-}
-
-void ManualFanSetScreen::onUpClick() {
-    applyDutyDelta_(-1);
-}
-
-void ManualFanSetScreen::onDownClick() {
-    applyDutyDelta_(1);
 }
 
 void ManualFanSetScreen::onConfirmClick() {
@@ -78,7 +47,7 @@ uint8_t ManualFanSetScreen::adjustDuty_(const uint8_t duty, const int8_t delta) 
     return static_cast<uint8_t>(nextDuty);
 }
 
-void ManualFanSetScreen::applyDutyDelta_(const int8_t delta) {
+void ManualFanSetScreen::applyDelta_(const int8_t delta) {
     selectedDuty_() = adjustDuty_(selectedDuty_(), delta);
 }
 

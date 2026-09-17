@@ -10,40 +10,9 @@ void FanTestingScreen::enter() {
     repeat_ = AdjustmentRepeat{};
 }
 
-void FanTestingScreen::tick() {
-    const int8_t delta = repeat_.consume(millis());
-    if (delta != 0) {
-        applyDutyDelta_(delta);
-    }
-}
-
 void FanTestingScreen::render() {
     renderer.printCentered(0, 0, 16, dutyBlink_(), "%s %u%%", selectedLabel_(), selectedDuty_());
     renderer.printCentered(0, 1, 16, "\x08 RPM: %u", selectedRpm_());
-}
-
-void FanTestingScreen::onUpPress() {
-    repeat_.start(-1);
-}
-
-void FanTestingScreen::onDownPress() {
-    repeat_.start(1);
-}
-
-void FanTestingScreen::onUpRelease() {
-    repeat_.stop(-1);
-}
-
-void FanTestingScreen::onDownRelease() {
-    repeat_.stop(1);
-}
-
-void FanTestingScreen::onUpClick() {
-    applyDutyDelta_(-1);
-}
-
-void FanTestingScreen::onDownClick() {
-    applyDutyDelta_(1);
 }
 
 void FanTestingScreen::onConfirmClick() {
@@ -107,6 +76,6 @@ ScreenRenderer::Blinking FanTestingScreen::dutyBlink_() const {
     return ScreenRenderer::createBlinking(dutyStart, dutyLen);
 }
 
-void FanTestingScreen::applyDutyDelta_(const int8_t delta) {
+void FanTestingScreen::applyDelta_(const int8_t delta) {
     selectedDuty_() = adjustDuty_(selectedDuty_(), delta);
 }

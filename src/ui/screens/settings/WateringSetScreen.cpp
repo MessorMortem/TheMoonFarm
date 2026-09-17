@@ -30,13 +30,6 @@ void WateringSetScreen::enter() {
     activeValueBlink_ = nullptr;
 }
 
-void WateringSetScreen::tick() {
-    const int8_t delta = repeat_.consume(millis());
-    if (delta != 0) {
-        applyDelta_(delta);
-    }
-}
-
 void WateringSetScreen::render() {
     const char* modeText = enabled_ ? "ON " : "OFF";
     const ScreenRenderer::Blinking headerBlink = headerBlink_();
@@ -49,34 +42,8 @@ void WateringSetScreen::render() {
     }
 }
 
-void WateringSetScreen::onUpPress() {
-    if (selectedField_ == Field::Enabled) {
-        return;
-    }
-    repeat_.start(-1);
-}
-
-void WateringSetScreen::onDownPress() {
-    if (selectedField_ == Field::Enabled) {
-        return;
-    }
-    repeat_.start(1);
-}
-
-void WateringSetScreen::onUpRelease() {
-    repeat_.stop(-1);
-}
-
-void WateringSetScreen::onDownRelease() {
-    repeat_.stop(1);
-}
-
-void WateringSetScreen::onUpClick() {
-    applyDelta_(-1);
-}
-
-void WateringSetScreen::onDownClick() {
-    applyDelta_(1);
+bool WateringSetScreen::isCurrentFieldRepeatable() const {
+    return selectedField_ != Field::Enabled;
 }
 
 void WateringSetScreen::onConfirmClick() {
