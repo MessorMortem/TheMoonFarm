@@ -149,18 +149,31 @@ void FarmController::updateSoilSensor_(const unsigned long now) {
 }
 
 void FarmController::updateActuators_() {
-    const RelayState& sourceRelays = farm.testingControl.modeEnabled ? farm.testingControl.relays : farm.relays;
+    const RelayState activeRelaysNow = activeRelays(farm);
 
-    bool humidifierEnabled = sourceRelays.humidifierEnabled;
+    digitalWrite(BoardConfig::pumpRelayPin, relayLevel_(activeRelaysNow.pumpEnabled));
+    digitalWrite(BoardConfig::humidifierRelayPin, relayLevel_(activeRelaysNow.humidifierEnabled));
+    digitalWrite(BoardConfig::lampRelayPin, relayLevel_(activeRelaysNow.lampEnabled));
+}
+
+RelayState FarmController::activeRelays(const FarmState& farm) {
+    RelayState result = farm.testingControl.modeEnabled ? farm.testingControl.relays : farm.relays;
+
     if (!farm.testingControl.modeEnabled) {
         if (!farm.climateTargets.humidityControlEnabled || hasBlockingHumidifierError(farm.errorLog)) {
-            humidifierEnabled = false;
+            result.humidifierEnabled = false;
         }
     }
 
-    digitalWrite(BoardConfig::pumpRelayPin, relayLevel_(sourceRelays.pumpEnabled));
-    digitalWrite(BoardConfig::humidifierRelayPin, relayLevel_(humidifierEnabled));
-    digitalWrite(BoardConfig::lampRelayPin, relayLevel_(sourceRelays.lampEnabled));
+    return result;
+}
+
+uint8_t FarmController::activeIntakeDuty(const FarmState& farm) {
+    return farm.testingControl.modeEnabled ? farm.testingControl.intakeDuty : farm.fanStatus.intakeDuty;
+}
+
+uint8_t FarmController::activeExhaustDuty(const FarmState& farm) {
+    return farm.testingControl.modeEnabled ? farm.testingControl.exhaustDuty : farm.fanStatus.exhaustDuty;
 }
 
 void FarmController::updateFanControlMode_() {
@@ -174,8 +187,8 @@ void FarmController::updateFanControlMode_() {
 }
 
 void FarmController::updateFans_(const unsigned long now) {
-    const uint8_t intakeDuty = farm.testingControl.modeEnabled ? farm.testingControl.intakeDuty : farm.fanStatus.intakeDuty;
-    const uint8_t exhaustDuty = farm.testingControl.modeEnabled ? farm.testingControl.exhaustDuty : farm.fanStatus.exhaustDuty;
+    const uint8_t intakeDuty = activeIntakeDuty(farm);
+    const uint8_t exhaustDuty = activeExhaustDuty(farm);
     setIntakeFanDuty_(intakeDuty);
     setExhaustFanDuty_(exhaustDuty);
 
@@ -313,8 +326,8 @@ uint8_t FarmController::relayLevel_(const bool isEnabled) {
 }
 
 void FarmController::runDiagnostics_(const unsigned long now) {
-    const uint8_t intakeDuty = farm.testingControl.modeEnabled ? farm.testingControl.intakeDuty : farm.fanStatus.intakeDuty;
-    const uint8_t exhaustDuty = farm.testingControl.modeEnabled ? farm.testingControl.exhaustDuty : farm.fanStatus.exhaustDuty;
+    const uint8_t intakeDuty = activeIntakeDuty(farm);
+    const uint8_t exhaustDuty = activeExhaustDuty(farm);
     const RelayState& relays = farm.testingControl.modeEnabled ? farm.testingControl.relays : farm.relays;
     const bool humidifierActive = relays.humidifierEnabled;
 

@@ -8,7 +8,6 @@
 #include "app/AppState.h"
 #include "app/ClockModule.h"
 #include "app/EepromStorage.h"
-#include "app/SerialCommandController.h"
 #include "domain/FarmController.h"
 #include "ui/screens/testing/FanTestingScreen.h"
 #include "ui/screens/settings/HumiditySetScreen.h"
@@ -24,12 +23,12 @@
 #include "ui/UI.h"
 #include "net/WifiProvisioning.h"
 #include "net/NetworkApiServer.h"
+#include "net/NtpSync.h"
 
 
 Buttons btn;
 AppState appState;
 EepromStorage eepromStorage(appState.farm);
-SerialCommandController serialController(appState.farm);
 FarmController farmController(appState.farm);
 LCD_I2C lcd(BoardConfig::lcdAddress, BoardConfig::lcdCols, BoardConfig::lcdRows);
 ScreenRenderer renderer(lcd, Wire, BoardConfig::lcdAddress);
@@ -45,7 +44,8 @@ WateringSetScreen wateringSetScreen(renderer, appState.farm, appState.ui);
 ManualFanSetScreen manualFanSetScreen(renderer, appState.farm, appState.ui);
 ErrorLogScreen errorLogScreen(renderer, appState.farm, appState.ui);
 WifiProvisioning wifiProvisioning;
-NetworkApiServer networkApiServer;
+NetworkApiServer networkApiServer(appState.farm);
+NtpSync ntpSync(appState.farm);
 WifiSettingsScreen wifiSettingsScreen(renderer, appState.farm, appState.ui, wifiProvisioning);
 UI ui(
     renderer,
@@ -163,11 +163,13 @@ void serviceNetwork() {
     const bool isConnected = wifiProvisioning.isConnected();
     if (isConnected && !wasConnected) {
         networkApiServer.init();
+        ntpSync.notifyConnected();
     }
     wasConnected = isConnected;
 
     if (isConnected) {
         networkApiServer.loop();
+        ntpSync.loop();
     }
 }
 
@@ -180,7 +182,6 @@ void setup() {
 
     eepromStorage.init();
     farmController.init();
-    serialController.init();
     wifiProvisioning.init();
 
     setupButtons();
@@ -188,7 +189,6 @@ void setup() {
 }
 
 void loop() {
-    serialController.tick();
     btn.pullEvents();
     farmController.loop();
     ui.loop();

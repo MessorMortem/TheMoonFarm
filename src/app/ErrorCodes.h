@@ -15,7 +15,27 @@ enum class ErrorCode : uint8_t {
     TemperatureHighOutOfRangePersistent = 7,
     FanIntakeCannotStop = 8,
     FanExhaustCannotStop = 9,
+    NtpSyncFailed = 10,
 };
+
+inline bool isValidErrorCode(const ErrorCode code) {
+    switch (code) {
+        case ErrorCode::DhtIntakeReadFailed:
+        case ErrorCode::DhtPlantReadFailed:
+        case ErrorCode::DhtIntakeImplausible:
+        case ErrorCode::DhtPlantImplausible:
+        case ErrorCode::HumidifierUnderperformance:
+        case ErrorCode::TemperatureLowOutOfRangePersistent:
+        case ErrorCode::TemperatureHighOutOfRangePersistent:
+        case ErrorCode::FanIntakeCannotStop:
+        case ErrorCode::FanExhaustCannotStop:
+        case ErrorCode::NtpSyncFailed:
+            return true;
+        case ErrorCode::None:
+        default:
+            return false;
+    }
+}
 
 inline void errorCodeToText(const ErrorCode code, char* outBuffer, const uint8_t outBufferSize) {
     if (outBuffer == nullptr || outBufferSize == 0) {
@@ -33,6 +53,7 @@ inline void errorCodeToText(const ErrorCode code, char* outBuffer, const uint8_t
     static const char TXT_TEMP_HIGH_STUCK[] PROGMEM = "TEMPERATURE ABOVE TARGET FOR EXTENDED PERIOD";
     static const char TXT_FAN_IN_NO_STOP[] PROGMEM = "INTAKE FAN FAILURE - NO RPM FEEDBACK";
     static const char TXT_FAN_OUT_NO_STOP[] PROGMEM = "EXHAUST FAN FAILURE - NO RPM FEEDBACK";
+    static const char TXT_NTP_SYNC_FAILED[] PROGMEM = "NETWORK TIME SYNC FAILED";
 
     const char* textPtr = TXT_UNKNOWN;
     switch (code) {
@@ -65,6 +86,9 @@ inline void errorCodeToText(const ErrorCode code, char* outBuffer, const uint8_t
             break;
         case ErrorCode::FanExhaustCannotStop:
             textPtr = TXT_FAN_OUT_NO_STOP;
+            break;
+        case ErrorCode::NtpSyncFailed:
+            textPtr = TXT_NTP_SYNC_FAILED;
             break;
         default:
             textPtr = TXT_UNKNOWN;

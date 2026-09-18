@@ -2,6 +2,8 @@
 
 #include <TimeLib.h>
 
+#include "app/ClockModule.h"
+
 namespace {
     uint8_t wrapValue(const uint8_t value, const int8_t delta, const uint8_t maxExclusive) {
         int16_t next = static_cast<int16_t>(value) + delta;
@@ -63,5 +65,5 @@ void TimeSetScreen::applyDelta_(const int8_t delta) {
 }
 
 void TimeSetScreen::save_() const {
-    setTime(hour_, minute_, 0, day(), month(), year());
+    ClockModule::setDateTime(year(), month(), day(), hour_, minute_, 0);
 }

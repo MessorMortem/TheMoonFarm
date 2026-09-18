@@ -21,11 +21,10 @@ The code is C++ for Arduino on ESP32. RAM is still a constrained embedded resour
 `uint8_t`/`uint16_t` where appropriate, `PROGMEM` for static display text where it helps, and avoid heap allocation in
 hot paths.
 
-The current control surface is a request/response serial protocol (see `docs/serial-api.md`), implemented by
-`SerialCommandController`. **This protocol is deprecated** — it exists only for manual/debug use. The intended
-long-term interface is a network API exposed by the ESP32 for a future companion application; that network API does
-not exist yet and is planned future work. See "Serial API Status (Deprecated)" below for what this means for ongoing
-tasks.
+The control surface is a JSON WebSocket network API exposed by the ESP32 over Wi-Fi (see `docs/network-api.md` and
+"Network API" below), consumed by a separate companion application (e.g. an Electron or web app), running alongside
+the on-device LCD/button UI — not replacing it. Serial is a plain read-only debug log stream (boot/RTC status,
+display-health transitions, soil-sensor readings); it has no command parser. See "Serial API Status" below.
 
 ## Build And Verify
 
@@ -43,7 +42,7 @@ If PlatformIO needs access to `~/.platformio`, sandboxed runs may fail. Re-run w
 
 When a change affects behavior, architecture, state shape, protocol contracts, limits, or operational workflows, update
 the relevant documentation in the same task. Keep `AGENTS.md` and feature-specific docs (for example
-`docs/serial-api.md`) aligned with the current implementation so future agents and tools can rely on them.
+`docs/network-api.md`) aligned with the current implementation so future agents and tools can rely on them.
 
 **Pin/wiring changes are part of this rule.** `src/app/BoardConfig.h` and the KiCad hardware project
 (`hardware/TheMoonFarm-KiCad/`) are separate artifacts and must be kept in sync. Any change to a `BoardConfig.h` pin
@@ -54,8 +53,8 @@ constant or to a schematic net's GPIO assignment must be cross-checked against t
 
 - `src/main.cpp`: global object wiring, Arduino `setup()` and `loop()`.
 - `src/app/`: application state, board pin/config constants (`BoardConfig.h`, see `docs/pinout.md` for the
-  cross-checked pin table), EEPROM persistence, error codes/log helpers, and the deprecated `SerialCommandController`
-  debug interface (see "Serial API Status (Deprecated)").
+  cross-checked pin table), EEPROM persistence, error codes/log helpers, and `SettingsWriter` (shared
+  setting validation/apply logic used by the network API).
 - `src/domain/`: hardware-facing controller (`FarmController`).
 - `src/core/`: button handling and adjustment repeat helpers.
 - `src/net/`: Wi-Fi provisioning and the network API server (see "Network API").
@@ -76,10 +75,10 @@ constant or to a schematic net's GPIO assignment must be cross-checked against t
 
 1. `AppState appState`
 2. `EepromStorage eepromStorage(appState.farm)`
-3. `SerialCommandController serialController(appState.farm)` (deprecated debug interface)
-4. `FarmController farmController(appState.farm)`
-5. `ScreenRenderer renderer(lcd)`
-6. all screen instances
+3. `FarmController farmController(appState.farm)`
+4. `ScreenRenderer renderer(lcd)`
+5. all screen instances
+6. `WifiProvisioning wifiProvisioning`, `NetworkApiServer networkApiServer(appState.farm)`
 7. `UI ui(...)`
 
 Startup order matters:
@@ -88,18 +87,18 @@ Startup order matters:
 2. a short startup clock probe attempts to read the external RTC and, when valid, seeds `TimeLib` system time,
 3. `eepromStorage.init()` loads persisted settings and error memory into `appState.farm`,
 4. `farmController.init()` initializes sensors/relays/fans from loaded state,
-5. `serialController.init()` (deprecated debug interface, currently a no-op),
+5. `wifiProvisioning.init()` starts non-blocking Wi-Fi connect/portal (see "Network API"),
 6. buttons are bound,
 7. `ui.init()` starts the screen lifecycle.
 
 Main loop:
 
 ```cpp
-serialController.tick();
 btn.pullEvents();
 farmController.loop();
 ui.loop();
 eepromStorage.sync();
+serviceNetwork();
 ```
 
 Do not move persisted-state loading after controller initialization.
@@ -216,6 +215,44 @@ Error timestamp semantics:
   increasing value from an arbitrary starting point, so ordering/"oldest entry" logic keeps working, but the value is
   not a meaningful real-world date until the clock is actually set.
 
+## Real-Time Clock (RTC)
+
+`ClockModule` (`src/app/ClockModule.*`) is the only code that talks to the physical DS1302 module.
+`ClockModule::setDateTime(...)` is the single place that applies a new wall-clock time: it writes to the RTC **and**
+seeds `TimeLib` in the same call, so every caller (`TimeSetScreen::save_()`, `NtpSync`) updates both stores together
+and can't accidentally do one without the other. Calling `TimeLib`'s bare `setTime()` instead only updates the
+ESP32's in-RAM software clock and is lost on the next reboot — this was a real bug once (`TimeSetScreen` used to call
+only `setTime()`, silently discarding any time set through the LCD as soon as the device rebooted), not a
+hypothetical, so don't reintroduce it in a new call site.
+
+`ClockModule::probe()` (called once from `main.cpp`'s `runClockStartupProbe()` at boot) seeds `TimeLib` from the RTC,
+and force-writes the firmware's compile time (`__DATE__ __TIME__`) back to the RTC **only** when the RTC reports its
+stored date/time as invalid (blank/corrupted chip — first boot ever, or a dead backup battery). This is a stopgap for
+that one case, not a general accuracy mechanism — it does **not** re-fire on every reflash (that was tried and
+reverted: build time is stale by however long upload+boot takes, which added up to real, visible skew). Real ongoing
+accuracy comes from `NtpSync` below; the build-time fallback only matters before the device has ever reached the
+network for the first time.
+
+`NtpSync` (`src/net/NtpSync.*`) is the real accuracy mechanism, and lives under `src/net/` (not `src/app/`) because it
+depends entirely on Wi-Fi being connected. Non-blocking state machine, same style as `WifiProvisioning`/
+`NetworkApiServer` (poll from `loop()`, no blocking calls):
+
+- `main.cpp`'s `serviceNetwork()` calls `notifyConnected()` on the same absent-to-connected transition that starts
+  `NetworkApiServer`, kicking off a sync attempt (`configTime()` against `pool.ntp.org` + two fallback servers, fixed
+  UTC+3 offset, no DST — hardcoded for this device's fixed location, not configurable).
+- `loop()` polls `sntp_get_sync_status()` for completion. Note this status is **consumed on read** (IDF resets it to
+  `SNTP_SYNC_STATUS_RESET` right after returning `SNTP_SYNC_STATUS_COMPLETED` once) — this only works because
+  `loop()` runs every Arduino main-loop tick with nothing blocking in between, so the transient value can't be missed
+  in practice. Don't add a blocking call anywhere in `loop()`'s call chain without re-checking this.
+- On success: applies the result via `ClockModule::setDateTime(...)`, clears `ErrorCode::NtpSyncFailed` if it was
+  raised, and schedules the next sync 24h later (periodic re-sync, since long-running `millis()`-based software time
+  between syncs can itself drift).
+- On a timed-out attempt: retries with linear backoff (`5s * attempt number`) up to 5 attempts per cycle. If the
+  whole cycle is exhausted without success, raises `ErrorCode::NtpSyncFailed` in the error log (visible on
+  `ErrorLogScreen` and in the network API's `errors` telemetry) and waits 1h before starting a fresh cycle.
+- A Wi-Fi reconnect (e.g. after a drop) re-triggers `notifyConnected()` and restarts a fresh cycle immediately,
+  interrupting whatever cooldown was in progress — reconnecting is always a good opportunity to resync.
+
 ## Testing Mode Override
 
 Testing screens must not modify the main algorithmic outputs directly.
@@ -234,6 +271,13 @@ screens. On entry, override values are initialized from current algorithmic stat
 
 - `testingControl` while `modeEnabled == true`,
 - normal algorithmic `farm.relays` / `farm.fanStatus.*Duty` otherwise.
+
+This target-vs-active derivation (including the humidifier safety interlock from "Diagnostics And Error State") is
+implemented once as `FarmController::activeRelays(const FarmState&)` / `activeIntakeDuty(...)` /
+`activeExhaustDuty(...)` — static methods, callable without a `FarmController` instance. `updateActuators_()` and
+`runDiagnostics_()` use them internally, and `NetworkApiServer` uses them for the `actuators.relay.active`/
+`actuators.fan.active` telemetry fields. Route any new "what's actually applied right now" consumer through these
+rather than re-deriving the ternary.
 
 Future control algorithms should keep writing normal algorithmic state even during testing mode. Testing mode only
 changes what is applied to hardware.
@@ -318,9 +362,8 @@ Use helpers in `src/app/ErrorLog.h`:
 - `setErrorLastSeenByCode(...)`
 - `clearErrorPresentFlag(...)`
 - `clearAllErrors(...)`
-- `hasBlockingHumidifierError(...)`: the shared 5-way error check used by both `FarmController`'s actual relay
-  application and `SerialCommandController`'s debug echo — keep both call sites going through this helper rather than
-  re-deriving the condition.
+- `hasBlockingHumidifierError(...)`: the shared 5-way error check used by `FarmController::activeRelays()` — keep any
+  new consumer going through that method (or this helper directly) rather than re-deriving the condition.
 
 The error log intentionally behaves like an automotive diagnostic memory: an error can be not present but still
 remembered with its last seen timestamp.
@@ -468,34 +511,21 @@ before changing icon/symbol logic.
 - line 2: marquee text from `ErrorCode`.
 - long confirm clears all errors.
 
-## Serial API Status (Deprecated)
+## Serial API Status
 
-`SerialCommandController` (`src/app/SerialCommandController.*`) and `docs/serial-api.md` implement the text-based
-request/response serial protocol described there. **This protocol is deprecated.**
-
-- It exists only as a manual/debug interface, not a product-facing control surface.
-- The intended long-term control interface is a **network API** exposed by the ESP32 over Wi-Fi (WebSocket). Wi-Fi
-  provisioning and a minimal WebSocket health-check endpoint exist now (see "Network API" below), but the real
-  control/telemetry protocol equivalent to `READ`/`WRITE` does not exist yet — that's still planned future work.
-  Process and test coverage for it are also expected to be introduced later.
-- The control UI for this API is a separate client application (e.g. an Electron app or a web app) that talks to the
-  ESP32 over the local network — it does not run on the device itself. This is in addition to, not a replacement for,
-  the on-device LCD/button UI (`src/ui/`). See "Concurrent Control Surfaces" above for how the two coexist.
-- **The command/response protocol (`READ`/`WRITE ...`) is being cut entirely, not migrated.** Do not extend it: no new
-  commands, scopes, or setting keys. Once the network API exists, `SerialCommandController`'s parsing/command logic
-  should be removed rather than kept as a fallback.
-- Serial's remaining long-term role, if any, is a **read-only diagnostic log stream** (plain `Serial.println`-style
-  output, like the existing RTC-probe and soil-sensor debug prints in `main.cpp`/`FarmController`) — not a
-  request/response protocol with its own parser and grammar to maintain. Don't build read/write command handling into
-  that log output.
-- When the network API is designed and implemented, fully removing the command/response protocol must be an explicit,
-  tracked step of that work: delete `SerialCommandController.{h,cpp}`, remove `serialController` wiring from
-  `main.cpp`, and delete `docs/serial-api.md`. Do not let it linger as unused code once the network API replaces it.
+Serial is a **plain read-only debug log stream** — `Serial.println`-style output only (RTC-probe status in
+`main.cpp`, display-health transitions in `ScreenRenderer`, soil-sensor readings in `FarmController`). It has no
+command parser and is not a control surface. There used to be a text-based request/response protocol here
+(`SerialCommandController` / `docs/serial-api.md`); it has been removed now that the network API (below) is the real
+control/telemetry surface. Do not add command/response handling back into serial output — if a debug interface needs
+request/response semantics, it belongs in the network API instead.
 
 ## Network API
 
-`src/net/` has two pieces, both currently at "first milestone" scope — proving the transport works end-to-end, not
-the real control/telemetry protocol yet:
+`src/net/` is the real control/telemetry surface: a JSON WebSocket API (`/ws`) consumed by a separate companion
+application (e.g. Electron or web), running alongside — not replacing — the on-device LCD/button UI. See
+`docs/network-api.md` for the full message shapes; this section covers implementation details worth knowing before
+touching the code.
 
 - `WifiProvisioning` wraps `WiFiManager` for credential storage and captive-portal setup. **It must be run in
   non-blocking mode** (`setConfigPortalBlocking(false)` + calling `wifiManager_.process()` every `loop()` tick, via
@@ -503,6 +533,9 @@ the real control/telemetry protocol yet:
   up, which would stop `FarmController`/`UI` — relays, fans, climate diagnostics — for as long as Wi-Fi is
   unconfigured. That is unacceptable for a physical grow-box controller: local operation must never depend on Wi-Fi
   being set up, matching "Concurrent Control Surfaces" above. Do not switch this back to blocking mode.
+  - Station hostname and the setup AP's SSID are both derived from the chip's MAC address
+    (`MoonController-<last 3 MAC bytes>` / `MoonController-<...>-Setup`), not the ESP32 default — gives every
+    physical device a stable, unique network identity with no extra storage.
   - `resetAndRestart()` clears saved credentials and restarts the device, so it comes back up in portal mode. This is
     wired to `WifiSettingsScreen`'s long-press-confirm (`src/ui/screens/settings/WifiSettingsScreen.*`), following the
     same "view state + one destructive long-press action" shape as `ErrorLogScreen`.
@@ -511,9 +544,17 @@ the real control/telemetry protocol yet:
     constructor (the first screen with a dependency beyond `FarmState`/`UiState`) rather than through `AppState`,
     since no other screen needs Wi-Fi status yet.
 - `NetworkApiServer` wraps `ESPAsyncWebServer` + `AsyncWebSocket` on `/ws`, started once `WifiProvisioning` reports a
-  station-mode connection (not served during AP/portal mode). Current protocol is intentionally trivial: a greeting
-  text frame on connect, and a `"PONG"` reply to a `"PING"` text frame — nothing else. Extend this only when actually
-  designing the real control/telemetry protocol; don't grow it piecemeal.
+  station-mode connection (not served during AP/portal mode). It holds a `FarmState&` — same shared state the LCD UI
+  reads/writes, per "Concurrent Control Surfaces" above, no separate state model.
+  - On `WS_EVT_CONNECT`, sends a full `"state"` snapshot to just that client.
+  - Every `loop()` tick (1000 ms cadence, same as `AsyncWebSocket::cleanupClients()`), broadcasts a fresh `"state"`
+    snapshot to all connected clients via `socket_.textAll(...)` — skipped entirely when `socket_.count() == 0`.
+  - `WS_EVT_DATA` is parsed as JSON and dispatched by `"type"`: `write_setting` goes through
+    `applySettingByKeyValue()` (`src/app/SettingsWriter.*`, the same validation/range logic serial used to have, now
+    transport-agnostic); `clear_errors` calls the existing `ErrorLog.h` helpers directly; `ping` gets `pong`. Replies
+    to writes/ping are unicast to the requesting client, never broadcast.
+  - The event handler is a lambda capturing `this` (not a `static` function like the milestone-1 version) so it can
+    reach `farm_` — `AsyncWebSocket::onEvent` takes a `std::function`, no extra dependency needed for this.
 - `main.cpp`'s `serviceNetwork()` ties the two together: pumps `wifiProvisioning.process()` every loop, and starts
   `networkApiServer` exactly once on the absent-to-connected transition (tracked via a local `wasConnected` flag).
 

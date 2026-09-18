@@ -13,6 +13,14 @@ public:
     void init();
     void loop();
 
+    // Derives what's actually applied to hardware from targets: testing mode overrides relay/fan
+    // targets with its own values, and the humidifier is safety-forced off outside testing mode when
+    // humidity control is disabled or a blocking diagnostic error is present. Shared by the actuator
+    // update, diagnostics, and the network API telemetry - kept in one place so they can't drift.
+    static RelayState activeRelays(const FarmState& farm);
+    static uint8_t activeIntakeDuty(const FarmState& farm);
+    static uint8_t activeExhaustDuty(const FarmState& farm);
+
 private:
     static constexpr unsigned long sensorReadIntervalMs = 2500UL;
 

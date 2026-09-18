@@ -1,5 +1,7 @@
 #include "app/ClockModule.h"
 
+#include <TimeLib.h>
+
 #include "app/BoardConfig.h"
 #include <RtcDS1302.h>
 
@@ -23,7 +25,10 @@ ClockProbeResult ClockModule::probe() {
     }
 
     if (!rtc.IsDateTimeValid()) {
+        // Stopgap only, for a genuinely blank/uninitialized RTC (first-ever boot, dead backup battery) -
+        // not a substitute for NtpSync. Once Wi-Fi connects, NtpSync overwrites this with real time.
         const RtcDateTime compiled(__DATE__, __TIME__);
+        rtc.SetIsWriteProtected(false);
         rtc.SetDateTime(compiled);
         result.initializedFromBuildTime = true;
         result.busResponsive = true;
@@ -47,4 +52,17 @@ ClockProbeResult ClockModule::probe() {
     result.month = now.Month();
     result.year = static_cast<uint8_t>(now.Year() >= 2000 ? now.Year() - 2000 : now.Year());
     return result;
+}
+
+void ClockModule::setDateTime(
+    const uint16_t year,
+    const uint8_t month,
+    const uint8_t day,
+    const uint8_t hour,
+    const uint8_t minute,
+    const uint8_t second
+) {
+    rtc.SetIsWriteProtected(false);
+    rtc.SetDateTime(RtcDateTime(year, month, day, hour, minute, second));
+    setTime(hour, minute, second, day, month, year);
 }

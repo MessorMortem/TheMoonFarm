@@ -18,6 +18,11 @@ struct ClockProbeResult {
 class ClockModule {
 public:
     static ClockProbeResult probe();
+
+    // The single place that applies a new wall-clock time: writes it to the physical RTC AND seeds
+    // TimeLib's in-RAM clock, so callers (TimeSetScreen, NtpSync) never need to do both themselves and
+    // can't accidentally update one without the other.
+    static void setDateTime(uint16_t year, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second);
 };
 
 #endif //THEMOONFARM_CLOCKMODULE_H

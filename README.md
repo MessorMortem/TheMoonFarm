@@ -4,10 +4,10 @@ Firmware + hardware for a self-built controlled grow-box: an ESP32 board driving
 sensors, PWM intake/exhaust fans with tach feedback, pump/humidifier/lamp relays, a powered soil moisture sensor, and
 an external DS1302 real-time clock.
 
-A serial text protocol is available for manual/debug use but is **deprecated**. The planned long-term control surface
-is a WebSocket network API over Wi-Fi, for a separate companion app (Electron or web) not hosted on the device
-itself. Wi-Fi provisioning (captive portal, resettable from the device UI) and a minimal WebSocket health-check
-endpoint exist now — the real control/telemetry protocol is still to come.
+The control surface is a JSON WebSocket network API over Wi-Fi, for a separate companion app (Electron or web) not
+hosted on the device itself — alongside, not replacing, the on-device LCD/button UI. Wi-Fi provisioning (captive
+portal, resettable from the device UI) and the full control/telemetry protocol are implemented. Serial is a
+plain read-only debug log stream, not a control interface.
 
 ## Repo layout
 
@@ -16,7 +16,7 @@ endpoint exist now — the real control/telemetry protocol is still to come.
   footprints, 3D models).
 - [`docs/pinout.md`](docs/pinout.md) — ESP32 GPIO assignments, matched between firmware and schematic. **Read this
   before touching a pin on either side.**
-- [`docs/serial-api.md`](docs/serial-api.md) — the deprecated serial debug protocol.
+- [`docs/network-api.md`](docs/network-api.md) — the WebSocket control/telemetry protocol.
 - [`AGENTS.md`](AGENTS.md) — detailed guide for coding agents working on this repo: architecture, state model,
   conventions, and rules for keeping docs in sync. Worth a skim for humans too if you want the full picture.
 
