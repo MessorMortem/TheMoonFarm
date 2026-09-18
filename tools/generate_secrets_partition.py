@@ -1,20 +1,31 @@
 #!/usr/bin/env python3
-"""Generates a fresh Network API pre-shared key and the NVS partition image that carries it.
+"""Generates the Network API's secrets and the NVS partition image that carries them.
 
-The key never lives in the compiled firmware (see src/net/SecureChannel.* / AGENTS.md "Secure
-Channel") - it's read at boot from its own small NVS partition ("secrets" in partitions.csv), flashed
-independently of the application binary. Rotating the key is then just re-running this script and
+Two secrets, neither of which lives in the compiled firmware (see src/net/NetworkApiServer.* /
+src/app/RuntimeSecrets.* / AGENTS.md "Secure Channel"):
+  - a TLS server certificate + private key (self-signed, EC/prime256v1 - small and fast on ESP32),
+    used by esp_https_server for real wss:// - not ESPAsyncWebServer, which has no mature TLS-server
+    story on this platform;
+  - an auth token, sent once by the client right after connecting (over the now-TLS-encrypted
+    channel) to prove it's trusted. Comparison is constant-time on the device side, but the token
+    itself still needs to stay secret - it's the only thing standing between "on the LAN" and "can
+    control the farm".
+
+Both are read at boot from their own small NVS partition ("secrets" in partitions.csv), flashed
+independently of the application binary. Rotating either is then just re-running this script and
 reflashing that one small partition, not rebuilding/reflashing the whole firmware.
 
 Requires: pip install esp-idf-nvs-partition-gen
+Requires: openssl on PATH (for the self-signed cert/key)
 
 Usage:
     python3 tools/generate_secrets_partition.py
 
-Writes (both gitignored):
+Writes (all gitignored):
     secrets_partition.bin - flash this to the "secrets" partition's offset (see partitions.csv)
-    secrets_key.hex       - the raw key, for distributing to trusted clients out of band. Keep it safe;
-                             this file is the only record of the key once written.
+    secrets_token.hex     - the raw auth token, for distributing to trusted clients out of band
+    secrets_cert.pem      - the server certificate, for pinning in trusted clients (it's self-signed,
+                             so clients must trust this exact cert, not a public CA)
 """
 import csv
 import secrets
@@ -25,22 +36,40 @@ from pathlib import Path
 PARTITION_OFFSET = "0x290000"
 PARTITION_SIZE = "0x3000"
 NVS_NAMESPACE = "secrets"
-NVS_KEY = "psk"
+TOKEN_KEY = "token"
+CERT_KEY = "cert"
+PRIVATE_KEY_KEY = "privkey"
 
 
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     csv_path = root / "secrets_partition_input.csv"
     bin_path = root / "secrets_partition.bin"
-    key_path = root / "secrets_key.hex"
+    token_path = root / "secrets_token.hex"
+    cert_path = root / "secrets_cert.pem"
+    key_path = root / "secrets_key.pem"
 
-    key_hex = secrets.token_bytes(32).hex()
+    token_hex = secrets.token_bytes(32).hex()
+
+    subprocess.run(
+        ["openssl", "ecparam", "-genkey", "-name", "prime256v1", "-noout", "-out", str(key_path)],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "openssl", "req", "-new", "-x509", "-key", str(key_path), "-out", str(cert_path),
+            "-days", "3650", "-subj", "/CN=themoonfarm",
+        ],
+        check=True,
+    )
 
     with csv_path.open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["key", "type", "encoding", "value"])
         writer.writerow([NVS_NAMESPACE, "namespace", "", ""])
-        writer.writerow([NVS_KEY, "data", "hex2bin", key_hex])
+        writer.writerow([TOKEN_KEY, "data", "hex2bin", token_hex])
+        writer.writerow([CERT_KEY, "file", "binary", str(cert_path)])
+        writer.writerow([PRIVATE_KEY_KEY, "file", "binary", str(key_path)])
 
     try:
         subprocess.run(
@@ -53,12 +82,14 @@ def main() -> None:
     finally:
         csv_path.unlink(missing_ok=True)
 
-    key_path.write_text(key_hex + "\n")
+    token_path.write_text(token_hex + "\n")
 
-    print(f"\nWrote {bin_path.name} (flash this) and {key_path.name} (the raw key).")
-    print(f"Give the key in {key_path.name} to every trusted client, out of band - it is never sent")
-    print("over the network in any form.")
-    print("\nFlash it (device must NOT be in use / disconnect any open Network API client first):")
+    print(f"\nWrote {bin_path.name} (flash this), {token_path.name} and {cert_path.name} (both for")
+    print("trusted clients), and the private key stays only in secrets_key.pem/the partition image.")
+    print(f"\nGive every trusted client the token from {token_path.name} (sent as the `auth` message's")
+    print(f"`token` field, hex-encoded) and pin the cert in {cert_path.name} (self-signed - it won't")
+    print("validate against a public CA, clients must trust this exact certificate).")
+    print("\nFlash the partition (device must NOT be in use / disconnect any open client first):")
     print(f"  esptool.py --port <PORT> write_flash {PARTITION_OFFSET} {bin_path.name}")
     print("\n(If esptool.py isn't on your PATH, PlatformIO's bundled copy works too:")
     print("  ~/.platformio/penv/bin/python3 ~/.platformio/packages/tool-esptoolpy/esptool.py "

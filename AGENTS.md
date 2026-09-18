@@ -54,12 +54,11 @@ constant or to a schematic net's GPIO assignment must be cross-checked against t
 - `src/main.cpp`: global object wiring, Arduino `setup()` and `loop()`.
 - `src/app/`: application state, board pin/config constants (`BoardConfig.h`, see `docs/pinout.md` for the
   cross-checked pin table), EEPROM persistence, error codes/log helpers, `SettingsWriter` (shared
-  setting validation/apply logic used by the network API), and `RuntimeSecrets` (loads the Network API's
-  pre-shared key from its own NVS partition — see "Secure Channel").
+  setting validation/apply logic used by the network API), and `RuntimeSecrets` (loads the Network API's TLS
+  cert/key and auth token from their own NVS partition — see "Secure Channel").
 - `src/domain/`: hardware-facing controller (`FarmController`).
 - `src/core/`: button handling and adjustment repeat helpers.
-- `src/net/`: Wi-Fi provisioning, the network API server, and `SecureChannel` (see "Network API" / "Secure
-  Channel").
+- `src/net/`: Wi-Fi provisioning and the network API server (see "Network API" / "Secure Channel").
 - `src/ui/`: screen base class, LCD renderer, UI navigation/router, icons.
 - `src/ui/screens/`: concrete UI screens.
 - `lib/`: PlatformIO's project-local library slot, currently empty (just the default README). Actual library
@@ -94,11 +93,11 @@ Startup order matters:
 2. a short startup clock probe attempts to read the external RTC and, when valid, seeds `TimeLib` system time,
 3. `eepromStorage.init()` loads persisted settings and error memory into `appState.farm`,
 4. `farmController.init()` initializes sensors/relays/fans from loaded state,
-5. `loadNetworkSecrets()` reads the Network API's pre-shared key from its NVS partition and configures
-   `SecureChannel` with it (see "Secure Channel") — must happen before anything can accept a WS connection,
-6. `wifiProvisioning.init()` starts non-blocking Wi-Fi connect/portal (see "Network API"),
-7. buttons are bound,
-8. `ui.init()` starts the screen lifecycle.
+5. `wifiProvisioning.init()` starts non-blocking Wi-Fi connect/portal (see "Network API") — `networkApiServer.init()`
+   itself (which loads the TLS cert/key and auth token from NVS, see "Secure Channel") only runs later, from
+   `serviceNetwork()` on the absent-to-connected transition, not here,
+6. buttons are bound,
+7. `ui.init()` starts the screen lifecycle.
 
 Main loop:
 
@@ -579,73 +578,99 @@ touching the code.
     own storage. `WifiSettingsScreen` reads status directly from a `WifiProvisioning&` reference passed into its
     constructor (the first screen with a dependency beyond `FarmState`/`UiState`) rather than through `AppState`,
     since no other screen needs Wi-Fi status yet.
-- `NetworkApiServer` wraps `ESPAsyncWebServer` + `AsyncWebSocket` on `/ws`, started once `WifiProvisioning` reports a
-  station-mode connection (not served during AP/portal mode). It holds a `FarmState&` — same shared state the LCD UI
-  reads/writes, per "Concurrent Control Surfaces" above, no separate state model.
-  - On `WS_EVT_CONNECT`, allocates a `ClientSession` (see "Secure Channel" below) and waits for that client's
-    handshake — no state is sent until the handshake completes.
-  - Once a client's handshake completes, sends it a full `"state"` snapshot. Every `loop()` tick (1000 ms cadence,
-    same as `AsyncWebSocket::cleanupClients()`), broadcasts a fresh `"state"` snapshot to every client with a
-    completed handshake — each client gets its own AES-GCM-sealed copy (different session key/counter per
-    connection), not a single shared `socket_.textAll(...)` — skipped entirely when `socket_.count() == 0`.
-  - `WS_EVT_DATA`: before a client's handshake completes, only a `hello` text frame is accepted (see "Secure
-    Channel"); after, incoming binary frames are decrypted first, and only the recovered plaintext is parsed as JSON
-    and dispatched by `"type"`: `write_setting` goes through `applySettingByKeyValue()` (`src/app/SettingsWriter.*`,
-    the same validation/range logic serial used to have, now transport-agnostic); `clear_errors` calls the existing
-    `ErrorLog.h` helpers directly; `ping` gets `pong`. Replies to writes/ping are unicast (encrypted) to the
-    requesting client, never broadcast.
-  - The event handler is a lambda capturing `this` (not a `static` function like the milestone-1 version) so it can
-    reach `farm_` — `AsyncWebSocket::onEvent` takes a `std::function`, no extra dependency needed for this.
-- `main.cpp`'s `serviceNetwork()` ties the two together: pumps `wifiProvisioning.process()` every loop, and starts
-  `networkApiServer` exactly once on the absent-to-connected transition (tracked via a local `wasConnected` flag).
+- `NetworkApiServer` wraps `esp_https_server`/`esp_http_server` (ESP-IDF's native HTTP(S) server component, called
+  directly — not `ESPAsyncWebServer`, which has no mature TLS-server story, see "Secure Channel" below) with a real
+  `wss://` listener on `/ws`, started once `WifiProvisioning` reports a station-mode connection (not served during
+  AP/portal mode). It holds a `FarmState&` — same shared state the LCD UI reads/writes, per "Concurrent Control
+  Surfaces" above, no separate state model.
+  - `init()` loads the TLS cert/key and the auth token from the `secrets` NVS partition (see "Secure Channel") and
+    refuses to start the server at all if any of them are missing — no insecure fallback mode.
+  - Per-connection state (`ClientSession`: socket fd, whether it's authenticated, when it connected) lives in a
+    fixed-size table (`sessions_`, capacity `maxClientSessions = 4`), keyed by `httpd_req_to_sockfd()`/
+    `httpd_get_client_list()` — **not** `esp_http_server`'s own `open_fn`/`close_fn` hooks, which `httpd_ssl_start()`
+    likely wires up internally to drive the TLS handshake itself; overriding them risked breaking that silently
+    (untested, so left alone). `loop()` reconciles the table against `httpd_get_client_list()` every tick — any
+    tracked fd no longer in that list is released, which is also how a plain (non-WS-close-frame) disconnect is
+    detected, since there's no close callback to rely on.
+  - The `/ws` URI handler (`handleWsRequest_`, static — `esp_http_server` handler pointers are plain C function
+    pointers, not `std::function`, so `this` travels via `httpd_uri_t::user_ctx`) is invoked once per WS upgrade
+    (`req->method == HTTP_GET`, just claims a session slot) and once per subsequent data frame. An unauthenticated
+    session accepts exactly one message type, `auth`; everything else - wrong token, wrong type, malformed JSON -
+    returns `ESP_FAIL` from the handler, which `esp_http_server` treats as "close this socket" (see "Secure
+    Channel").
+  - Once authenticated, sends the initial `"state"` snapshot, then dispatches `write_setting`/`clear_errors`/`ping`
+    the same as before (`applySettingByKeyValue()` in `src/app/SettingsWriter.*`, `ErrorLog.h` helpers). Replies use
+    `httpd_ws_send_frame()` (synchronous, only valid from within the handler that owns `req`).
+  - Periodic broadcast (`loop()`, 1000 ms cadence) can't reuse `httpd_ws_send_frame()` since it's not running inside
+    a request handler for any of the target connections - it queues a callback via `httpd_queue_work()` (the
+    documented pattern for pushing data from outside a handler's own request context), which then sends to every
+    authenticated session's fd with `httpd_ws_send_frame_async()`.
+- `main.cpp`'s `serviceNetwork()` ties Wi-Fi and the API server together: pumps `wifiProvisioning.process()` every
+  loop, and starts `networkApiServer` exactly once on the absent-to-connected transition (tracked via a local
+  `wasConnected` flag).
 
 ### Secure Channel
 
-`src/net/SecureChannel.*` seals every Network API message after the initial handshake in AES-256-GCM, keyed per
-connection from a pre-shared secret. Full wire protocol: `docs/network-api.md` §2.
+Real TLS (`wss://`), terminated by `esp_https_server`, with a single pre-shared token authenticating the client once
+per connection. Full wire protocol: `docs/network-api.md` §1–§2.
 
-**Key provisioning.** The PSK deliberately never lives in the compiled firmware binary — it's read at boot from its
-own small NVS partition (`secrets`, see `partitions.csv`) via `RuntimeSecrets::loadNetworkApiPsk()`
-(`src/app/RuntimeSecrets.*`, using `Preferences` with an explicit `partition_label` the same way `EepromStorage`
-uses the default one for farm settings), then handed to `SecureChannel::configurePresharedKey()` once in `setup()`
-before anything network-related starts. `tools/generate_secrets_partition.py` generates a fresh random key and the
-matching NVS partition image (via the `esp-idf-nvs-partition-gen` PyPI package — official Espressif tooling, not a
-hand-rolled binary format) — flash that partition on its own with `esptool.py ... write_flash 0x290000
-secrets_partition.bin`, completely independent of reflashing the application. This means: the key never appears in
-a build artifact you might share/back up; rotating it is a ~1-second partition reflash, not a full rebuild; and
-`partitions.csv` was hand-edited to carve the `secrets` partition out of the (otherwise unused — this firmware has
-no filesystem) `spiffs` partition, leaving the farm's own `nvs` settings/error-log partition and the `app0`/`app1`
-offsets completely untouched, so key rotation can never disturb saved farm state. Every trusted client needs the
-exact same key from `secrets_key.hex` (gitignored, printed once by the generator script), distributed out of band —
-it is never sent over the network in any form, not even during the handshake.
+**Why not `ESPAsyncWebServer`.** It has no mature *server-side* TLS story on this platform - `WiFiClientSecure` is
+built for outbound/client connections, and `wss://` server support is an open gap in `arduino-esp32` itself (see
+this project's git history for the sourced GitHub issue). An earlier revision of this API worked around that by
+staying on plain `ws://` and sealing each message itself with app-layer AES-256-GCM (HKDF-derived per-connection
+key, PSK-based) - real confidentiality/integrity, but not real TLS, which matters because browsers hard-block
+`ws://` connections from an `https://` page (mixed content) with no override on non-Chromium browsers. That's what
+forced the move to real TLS: `esp_https_server` is a native ESP-IDF component (not an Arduino-ecosystem library),
+sitting *underneath* the Arduino framework rather than exposed as a convenient Arduino class - callable directly
+from C++ (`#include "esp_https_server.h"`, an `extern "C"` API) once you know it's there. It has native WebSocket
+support (`httpd_ws_*` functions) and even a `client_verify_cert_pem` field for full mTLS if ever needed, though this
+app doesn't use it. With app-layer AES-GCM now redundant (TLS already covers confidentiality/integrity for the whole
+connection), authentication simplified from a full HKDF handshake down to a single compared token - see §2 above.
+Measured flash delta of the whole swap (`esp_https_server` in, `ESPAsyncWebServer`/`AsyncTCP`/the old AES-GCM module
+out): **+70.7 KB** (78.6% → 84.2% of the app partition) - a real cost, unlike the ~5 KB the app-layer-crypto version
+cost, but the platform's own X.509/TLS machinery wasn't linked in at all before this, so it was never going to be
+free. If flash ever gets tight: `app1` (the second OTA slot - unused, this project reflashes over USB, not OTA) and
+most of `spiffs` (unused - no filesystem storage in this firmware) are ~2.7 MB of dead weight in the default
+partition table; switching to a single-app partition scheme is the first lever to pull, not a design change.
 
-**Why not TLS.** ESP32's Arduino framework has no mature story for *server-side* TLS — `WiFiClientSecure` is built
-for outbound/client connections, and `wss://` server support is an open gap in `arduino-esp32` itself (see the
-project's git history / commit message for the sourced GitHub issue). Rather than fight that, or stand up a
-broker/proxy the device doesn't need yet (see "single controller" framing below), the device seals each WS message
-individually with AES-256-GCM using a session key derived (HKDF-SHA256) from a pre-shared secret and a fresh nonce
-exchanged per connection. This is not a generic TLS replacement — no X.509, no cipher-suite negotiation — but it
-gives real confidentiality and per-message integrity against the actual threat model (other, less-trusted devices on
-the same Wi-Fi segment), for a fraction of the flash cost: measured delta from adding this was **~5 KB** flash (the
-implementation reuses primitives already present rather than pulling in generic mbedTLS SSL/X.509 machinery).
+**Key/cert provisioning.** Same NVS-partition approach as before, extended to three entries instead of one - none of
+them ever live in the compiled firmware binary. Namespace `secrets`, partition `secrets` (`partitions.csv`, offset
+`0x290000`, carved out of the otherwise-unused `spiffs` partition - the farm's own `nvs` settings/error-log
+partition and the `app0`/`app1` offsets are untouched, so provisioning can never disturb saved farm state):
+- `token` (32 raw bytes) - compared, not used for key derivation anymore.
+- `cert` / `privkey` (PEM, NUL-terminated by `RuntimeSecrets` at load time - `mbedtls_x509_crt_parse` requires the
+  NUL to be included in the reported length for a PEM buffer) - a self-signed EC (prime256v1) cert/key pair. EC over
+  RSA specifically for size: ~810 bytes combined vs. ~2.8 KB for an equivalent RSA-2048 pair, and it's faster on
+  ESP32's AES/ECC-accelerated hardware path anyway.
 
-**Implementation notes for future work here:**
-- The precompiled mbedTLS shipped with this framework build has `MBEDTLS_HKDF_C` and the software `mbedtls_gcm_*`
-  API compiled out of `libmbedcrypto.a` (verified by inspecting the archive's symbols directly — only
-  `mbedtls_gcm_self_test` survives). Two workarounds, both already applied in `SecureChannel.cpp`: GCM uses the
-  hardware-accelerated `esp_aes_gcm_*` API (`aes/esp_aes_gcm.h`, same call shape as `mbedtls_gcm_*` — and faster,
-  since it runs on the AES peripheral) instead of the missing software one; HKDF is hand-rolled from
-  `mbedtls_md_hmac` (RFC 5869, simplified to a single expand iteration since the app only ever derives one
-  SHA-256-length key) instead of the missing `mbedtls_hkdf`. If a future mbedTLS/framework upgrade re-enables these,
-  there's no correctness reason to switch back — the hardware path is strictly better.
-- One `ClientSession` slot per connection (`NetworkApiServer::sessions_`, fixed capacity `maxClientSessions = 4`) —
-  a small, fixed-size table matching this codebase's "prefer fixed buffers" convention and the realistic number of
-  concurrent trusted clients (personal devices, not a public service). A connection whose handshake doesn't complete
-  within `handshakeTimeoutMs` (5 s) is closed and its slot freed.
-- Any AEAD failure (bad tag, out-of-order/replayed counter) closes the connection immediately rather than trying to
-  resync or skip the bad frame — cheap and unambiguous, and consistent with "Fault Handling Policy" below: a channel
-  that can't currently be trusted gets shut, not silently tolerated.
-- **Current framing choice**: single pre-shared key, one controller, multiple trusted clients (see the "smart
+All three are read at boot in `NetworkApiServer::init()` via `RuntimeSecrets::loadNetworkApiAuthToken()` /
+`loadNetworkApiCert()` / `loadNetworkApiPrivateKey()` (`src/app/RuntimeSecrets.*`, `Preferences` with an explicit
+`partition_label`, same idiom `EepromStorage` uses for the default NVS partition) - if any are missing, the server
+simply doesn't start (logged to serial), no insecure fallback. `cert`/`privkey` are copied into long-lived
+`NetworkApiServer` member buffers rather than kept as `init()`-local stack variables: `httpd_ssl_config_t`'s
+documented "the config doesn't have to stay valid after the call" only unambiguously covers the top-level struct,
+not the PEM buffers it points to, and that ambiguity wasn't worth gambling a use-after-free on.
+
+`tools/generate_secrets_partition.py` generates all three (token via Python's `secrets` module, cert/key via
+`openssl`) and the matching NVS partition image (via the `esp-idf-nvs-partition-gen` PyPI package - official
+Espressif tooling, not a hand-rolled binary format) - flash that partition on its own with `esptool.py ...
+write_flash 0x290000 secrets_partition.bin`, completely independent of reflashing the application. Rotating any of
+the three is a ~1-second partition reflash, not a full rebuild. Distribute `secrets_token.hex` and `secrets_cert.pem`
+(both gitignored, written by the script) to every trusted client out of band; `secrets_key.pem` (the TLS private
+key) never leaves this machine/the partition image.
+
+**Auth flow implementation notes:**
+- `ClientSession::authenticated` starts `false` on every new connection; `handleWsRequest_`/`handleFrame_`/
+  `handleAuth_` treat any pre-auth message that isn't a valid `{"type":"auth","token":"..."}` (wrong token, wrong
+  type, unparseable JSON) as fatal for that connection - handled uniformly by returning `false` up to
+  `handleWsRequest_`, which maps it to `ESP_FAIL` (closes the socket).
+- A connection that never sends a valid `auth` within `authTimeoutMs` (5 s) is closed proactively from `loop()`
+  (`expireStaleAuth_()`, the same pass that reconciles the session table against `httpd_get_client_list()`) via
+  `httpd_sess_trigger_close()`, since there's no per-handler timeout mechanism to hook into.
+- Token comparison is constant-time (`tokenMatches_()`, XOR-accumulate over all 32 bytes rather than an early-exit
+  loop) - still worth doing even though the channel itself is TLS-encrypted now, since a comparison-timing
+  side-channel doesn't depend on the transport being observable.
+- **Current framing choice**: single pre-shared token, one controller, multiple trusted clients (see the "smart
   garden" note in project memory / past chat for the multi-controller future this deliberately defers). If the
   project moves to multiple controllers, revisit whether a central broker (so clients authenticate once, not once
   per device) is worth the added moving part, rather than extending this per-device scheme outward.

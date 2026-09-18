@@ -4,13 +4,37 @@
 
 #include "app/ErrorCodes.h"
 #include "app/ErrorLog.h"
+#include "app/RuntimeSecrets.h"
 #include "app/SettingsWriter.h"
 #include "domain/FarmController.h"
 
 namespace {
-constexpr unsigned long cleanupIntervalMs = 1000UL;
 constexpr unsigned long stateBroadcastIntervalMs = 1000UL;
 constexpr uint8_t errorTextBufferSize = 64U;
+
+bool hexDecode(const char* hex, uint8_t* out, const size_t outLen) {
+    if (hex == nullptr || strlen(hex) != outLen * 2) {
+        return false;
+    }
+
+    for (size_t i = 0; i < outLen; ++i) {
+        int nibbles[2];
+        for (uint8_t n = 0; n < 2; ++n) {
+            const char c = hex[i * 2 + n];
+            if (c >= '0' && c <= '9') {
+                nibbles[n] = c - '0';
+            } else if (c >= 'a' && c <= 'f') {
+                nibbles[n] = c - 'a' + 10;
+            } else if (c >= 'A' && c <= 'F') {
+                nibbles[n] = c - 'A' + 10;
+            } else {
+                return false;
+            }
+        }
+        out[i] = static_cast<uint8_t>((nibbles[0] << 4) | nibbles[1]);
+    }
+    return true;
+}
 }
 
 NetworkApiServer::NetworkApiServer(FarmState& farmState)
@@ -18,187 +42,184 @@ NetworkApiServer::NetworkApiServer(FarmState& farmState)
 }
 
 void NetworkApiServer::init() {
-    socket_.onEvent(
-        [this](
-            AsyncWebSocket* server,
-            AsyncWebSocketClient* client,
-            const AwsEventType type,
-            void* arg,
-            uint8_t* data,
-            const size_t len
-        ) {
-            handleEvent_(server, client, type, arg, data, len);
-        }
-    );
-    server_.addHandler(&socket_);
-    server_.begin();
-}
+    uint8_t token[authTokenSize];
+    const bool tokenOk = RuntimeSecrets::loadNetworkApiAuthToken(token);
+    const size_t certLen = RuntimeSecrets::loadNetworkApiCert(cert_, sizeof(cert_));
+    const size_t keyLen = RuntimeSecrets::loadNetworkApiPrivateKey(privateKey_, sizeof(privateKey_));
 
-void NetworkApiServer::loop() {
-    const unsigned long now = millis();
-
-    if (now - lastCleanupAt_ >= cleanupIntervalMs) {
-        lastCleanupAt_ = now;
-        socket_.cleanupClients();
-    }
-
-    expireStaleHandshakes_(now);
-
-    if (now - lastBroadcastAt_ >= stateBroadcastIntervalMs) {
-        lastBroadcastAt_ = now;
-        if (socket_.count() > 0) {
-            broadcastState_();
-        }
-    }
-}
-
-void NetworkApiServer::handleEvent_(
-    AsyncWebSocket* server,
-    AsyncWebSocketClient* client,
-    const AwsEventType type,
-    void* arg,
-    uint8_t* data,
-    const size_t len
-) {
-    (void) server;
-
-    switch (type) {
-        case WS_EVT_CONNECT:
-            if (allocateSession_(client->id()) == nullptr) {
-                // No free session slot - reject rather than let an unbounded number of half-open
-                // handshakes accumulate.
-                client->close();
-            }
-            break;
-
-        case WS_EVT_DISCONNECT:
-            releaseSession_(client->id());
-            break;
-
-        case WS_EVT_DATA: {
-            ClientSession* session = findSession_(client->id());
-            if (session == nullptr) {
-                client->close();
-                break;
-            }
-
-            const AwsFrameInfo* info = static_cast<AwsFrameInfo*>(arg);
-            const bool isCompleteFrame = info->final && info->index == 0 && info->len == len;
-
-            if (!session->channel.established()) {
-                if (isCompleteFrame && info->opcode == WS_TEXT) {
-                    handleHello_(client, *session, data, len);
-                }
-                break;
-            }
-
-            if (!isCompleteFrame || info->opcode != WS_BINARY || len > maxIncomingCiphertextLen) {
-                client->close();
-                break;
-            }
-
-            char plaintext[plaintextInBufferSize];
-            const size_t plaintextLen = session->channel.decrypt(data, len, plaintext, sizeof(plaintext));
-            if (plaintextLen == 0) {
-                // Bad tag (wrong/no key), replayed counter, or corrupt frame - none of these are worth
-                // trying to recover from, drop the connection and make the client redo the handshake.
-                client->close();
-                break;
-            }
-
-            handleMessage_(client, *session, reinterpret_cast<const uint8_t*>(plaintext), plaintextLen);
-            break;
-        }
-
-        default:
-            break;
-    }
-}
-
-void NetworkApiServer::handleHello_(
-    AsyncWebSocketClient* client,
-    ClientSession& session,
-    const uint8_t* data,
-    const size_t len
-) {
-    JsonDocument request;
-    const DeserializationError parseError = deserializeJson(request, reinterpret_cast<const char*>(data), len);
-    const char* type = parseError ? "" : (request["type"] | "");
-    const char* clientNonceHex = parseError ? "" : (request["client_nonce"] | "");
-
-    char serverNonceHex[SecureChannel::handshakeNonceHexSize + 1];
-    const bool ok =
-        !parseError &&
-        strcmp(type, "hello") == 0 &&
-        session.channel.beginHandshake(clientNonceHex, serverNonceHex, sizeof(serverNonceHex));
-
-    if (!ok) {
-        JsonDocument response;
-        response["type"] = "error";
-        response["message"] = "handshake_failed";
-        String output;
-        serializeJson(response, output);
-        client->text(output);
-        client->close();
+    if (!tokenOk || certLen == 0 || keyLen == 0) {
+        Serial.println(F("NETWORK API SECRETS NOT FOUND - WSS SERVER NOT STARTED"));
         return;
     }
 
-    JsonDocument ack;
-    ack["type"] = "hello_ack";
-    ack["server_nonce"] = serverNonceHex;
-    String output;
-    serializeJson(ack, output);
-    client->text(output);
+    memcpy(authToken_, token, authTokenSize);
+    authTokenConfigured_ = true;
 
-    sendState_(client, session);
+    httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
+    config.httpd.max_open_sockets = maxClientSessions;
+    config.cacert_pem = reinterpret_cast<const uint8_t*>(cert_);
+    config.cacert_len = certLen;
+    config.prvtkey_pem = reinterpret_cast<const uint8_t*>(privateKey_);
+    config.prvtkey_len = keyLen;
+
+    if (httpd_ssl_start(&server_, &config) != ESP_OK) {
+        Serial.println(F("NETWORK API WSS SERVER START FAILED"));
+        server_ = nullptr;
+        return;
+    }
+
+    httpd_uri_t wsUri = {};
+    wsUri.uri = "/ws";
+    wsUri.method = HTTP_GET;
+    wsUri.handler = handleWsRequest_;
+    wsUri.user_ctx = this;
+    wsUri.is_websocket = true;
+    httpd_register_uri_handler(server_, &wsUri);
+
+    Serial.println(F("NETWORK API WSS SERVER STARTED"));
 }
 
-void NetworkApiServer::handleMessage_(
-    AsyncWebSocketClient* client,
+void NetworkApiServer::loop() {
+    if (server_ == nullptr) {
+        return;
+    }
+
+    const unsigned long now = millis();
+    expireStaleAuth_(now);
+
+    if (now - lastBroadcastAt_ >= stateBroadcastIntervalMs) {
+        lastBroadcastAt_ = now;
+        httpd_queue_work(server_, broadcastWork_, this);
+    }
+}
+
+esp_err_t NetworkApiServer::handleWsRequest_(httpd_req_t* req) {
+    NetworkApiServer* self = static_cast<NetworkApiServer*>(req->user_ctx);
+    if (self == nullptr) {
+        return ESP_FAIL;
+    }
+
+    const int sockfd = httpd_req_to_sockfd(req);
+
+    if (req->method == HTTP_GET) {
+        // Initial WS upgrade handshake - nothing to receive yet, just claim a session slot.
+        if (self->findSession_(sockfd) == nullptr && self->allocateSession_(sockfd) == nullptr) {
+            return ESP_FAIL;
+        }
+        return ESP_OK;
+    }
+
+    ClientSession* session = self->findSession_(sockfd);
+    if (session == nullptr) {
+        return ESP_FAIL;
+    }
+
+    httpd_ws_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.type = HTTPD_WS_TYPE_TEXT;
+    esp_err_t result = httpd_ws_recv_frame(req, &frame, 0);
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    if (frame.type == HTTPD_WS_TYPE_CLOSE) {
+        self->releaseSession_(sockfd);
+        return ESP_OK;
+    }
+
+    if (frame.type != HTTPD_WS_TYPE_TEXT || frame.len == 0 || frame.len >= maxIncomingFrameLen) {
+        return ESP_FAIL;
+    }
+
+    uint8_t buffer[maxIncomingFrameLen];
+    frame.payload = buffer;
+    result = httpd_ws_recv_frame(req, &frame, sizeof(buffer) - 1);
+    if (result != ESP_OK) {
+        return result;
+    }
+    buffer[frame.len] = '\0';
+
+    const bool keepOpen = self->handleFrame_(req, *session, buffer, frame.len);
+    return keepOpen ? ESP_OK : ESP_FAIL;
+}
+
+void NetworkApiServer::broadcastWork_(void* arg) {
+    NetworkApiServer* self = static_cast<NetworkApiServer*>(arg);
+    if (self != nullptr && self->server_ != nullptr) {
+        self->broadcastState_();
+    }
+}
+
+bool NetworkApiServer::handleFrame_(
+    httpd_req_t* req,
     ClientSession& session,
     const uint8_t* data,
     const size_t len
 ) {
     JsonDocument request;
     const DeserializationError parseError = deserializeJson(request, reinterpret_cast<const char*>(data), len);
+
+    if (!session.authenticated) {
+        return handleAuth_(req, session, parseError ? JsonVariantConst() : request.as<JsonVariantConst>());
+    }
+
     if (parseError) {
         JsonDocument response;
         response["type"] = "error";
         response["message"] = "invalid_json";
-        sendEncrypted_(client, session, response);
-        return;
+        sendJson_(req, response);
+        return true;
     }
 
+    handleMessage_(req, session, request);
+    return true;
+}
+
+bool NetworkApiServer::handleAuth_(httpd_req_t* req, ClientSession& session, const JsonVariantConst request) {
+    const char* type = request["type"] | "";
+    const char* tokenHex = request["token"] | "";
+
+    if (strcmp(type, "auth") == 0 && tokenMatches_(tokenHex)) {
+        session.authenticated = true;
+        sendState_(req);
+        return true;
+    }
+
+    JsonDocument response;
+    response["type"] = "error";
+    response["message"] = "auth_failed";
+    sendJson_(req, response);
+    return false;
+}
+
+void NetworkApiServer::handleMessage_(httpd_req_t* req, ClientSession& session, const JsonVariantConst request) {
+    (void) session;
     const char* type = request["type"] | "";
 
     if (strcmp(type, "ping") == 0) {
         JsonDocument response;
         response["type"] = "pong";
-        sendEncrypted_(client, session, response);
+        sendJson_(req, response);
         return;
     }
 
     if (strcmp(type, "write_setting") == 0) {
-        handleWriteSetting_(client, session, request);
+        handleWriteSetting_(req, request);
         return;
     }
 
     if (strcmp(type, "clear_errors") == 0) {
-        handleClearErrors_(client, session, request);
+        handleClearErrors_(req, request);
         return;
     }
 
     JsonDocument response;
     response["type"] = "error";
     response["message"] = "unknown_type";
-    sendEncrypted_(client, session, response);
+    sendJson_(req, response);
 }
 
-void NetworkApiServer::handleWriteSetting_(
-    AsyncWebSocketClient* client,
-    ClientSession& session,
-    const JsonVariantConst request
-) {
+void NetworkApiServer::handleWriteSetting_(httpd_req_t* req, const JsonVariantConst request) {
     JsonDocument response;
     response["type"] = "write_setting_result";
 
@@ -218,14 +239,10 @@ void NetworkApiServer::handleWriteSetting_(
         }
     }
 
-    sendEncrypted_(client, session, response);
+    sendJson_(req, response);
 }
 
-void NetworkApiServer::handleClearErrors_(
-    AsyncWebSocketClient* client,
-    ClientSession& session,
-    const JsonVariantConst request
-) {
+void NetworkApiServer::handleClearErrors_(httpd_req_t* req, const JsonVariantConst request) {
     JsonDocument response;
     response["type"] = "clear_errors_result";
 
@@ -257,88 +274,132 @@ void NetworkApiServer::handleClearErrors_(
         response["error"] = "unknown_action";
     }
 
-    sendEncrypted_(client, session, response);
+    sendJson_(req, response);
 }
 
-void NetworkApiServer::sendState_(AsyncWebSocketClient* client, ClientSession& session) {
+void NetworkApiServer::sendState_(httpd_req_t* req) {
     JsonDocument doc;
     buildStatePayload_(doc);
-    sendEncrypted_(client, session, doc);
+    sendJson_(req, doc);
 }
 
 void NetworkApiServer::broadcastState_() {
     JsonDocument doc;
     buildStatePayload_(doc);
 
-    for (AsyncWebSocketClient& client : socket_.getClients()) {
-        if (client.status() != WS_CONNECTED) {
-            continue;
+    for (uint8_t i = 0; i < maxClientSessions; ++i) {
+        const ClientSession& session = sessions_[i];
+        if (session.inUse && session.authenticated) {
+            sendJsonAsync_(session.sockfd, doc);
         }
-        ClientSession* session = findSession_(client.id());
-        if (session == nullptr || !session->channel.established()) {
-            continue;
-        }
-        sendEncrypted_(&client, *session, doc);
     }
 }
 
-void NetworkApiServer::sendEncrypted_(AsyncWebSocketClient* client, ClientSession& session, const JsonDocument& doc) {
-    String plaintext;
-    serializeJson(doc, plaintext);
+void NetworkApiServer::sendJson_(httpd_req_t* req, const JsonDocument& doc) const {
+    String output;
+    serializeJson(doc, output);
 
-    uint8_t ciphertext[ciphertextOutBufferSize];
-    const size_t ciphertextLen = session.channel.encrypt(
-        plaintext.c_str(), plaintext.length(), ciphertext, sizeof(ciphertext)
-    );
-    if (ciphertextLen == 0) {
-        return;
-    }
-
-    client->binary(ciphertext, ciphertextLen);
+    httpd_ws_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.type = HTTPD_WS_TYPE_TEXT;
+    frame.payload = reinterpret_cast<uint8_t*>(const_cast<char*>(output.c_str()));
+    frame.len = output.length();
+    httpd_ws_send_frame(req, &frame);
 }
 
-void NetworkApiServer::expireStaleHandshakes_(const unsigned long now) {
+void NetworkApiServer::sendJsonAsync_(const int sockfd, const JsonDocument& doc) const {
+    String output;
+    serializeJson(doc, output);
+
+    httpd_ws_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.type = HTTPD_WS_TYPE_TEXT;
+    frame.payload = reinterpret_cast<uint8_t*>(const_cast<char*>(output.c_str()));
+    frame.len = output.length();
+    httpd_ws_send_frame_async(server_, sockfd, &frame);
+}
+
+void NetworkApiServer::expireStaleAuth_(const unsigned long now) {
+    size_t fdCount = maxClientSessions;
+    int fds[maxClientSessions];
+    if (httpd_get_client_list(server_, &fdCount, fds) != ESP_OK) {
+        fdCount = 0;
+    }
+
     for (uint8_t i = 0; i < maxClientSessions; ++i) {
         ClientSession& session = sessions_[i];
-        if (!session.inUse || session.channel.established()) {
+        if (!session.inUse) {
             continue;
         }
-        if (now - session.handshakeStartedAtMs >= handshakeTimeoutMs) {
-            socket_.close(session.clientId);
-            releaseSession_(session.clientId);
+
+        bool stillOpen = false;
+        for (size_t j = 0; j < fdCount; ++j) {
+            if (fds[j] == session.sockfd) {
+                stillOpen = true;
+                break;
+            }
+        }
+
+        if (!stillOpen) {
+            session = ClientSession{};
+            continue;
+        }
+
+        if (!session.authenticated && now - session.connectedAtMs >= authTimeoutMs) {
+            httpd_sess_trigger_close(server_, session.sockfd);
+            session = ClientSession{};
         }
     }
 }
 
-NetworkApiServer::ClientSession* NetworkApiServer::findSession_(const uint32_t clientId) {
+NetworkApiServer::ClientSession* NetworkApiServer::findSession_(const int sockfd) {
     for (uint8_t i = 0; i < maxClientSessions; ++i) {
-        if (sessions_[i].inUse && sessions_[i].clientId == clientId) {
+        if (sessions_[i].inUse && sessions_[i].sockfd == sockfd) {
             return &sessions_[i];
         }
     }
     return nullptr;
 }
 
-NetworkApiServer::ClientSession* NetworkApiServer::allocateSession_(const uint32_t clientId) {
+NetworkApiServer::ClientSession* NetworkApiServer::allocateSession_(const int sockfd) {
     for (uint8_t i = 0; i < maxClientSessions; ++i) {
         if (!sessions_[i].inUse) {
             sessions_[i] = ClientSession{};
             sessions_[i].inUse = true;
-            sessions_[i].clientId = clientId;
-            sessions_[i].handshakeStartedAtMs = millis();
+            sessions_[i].sockfd = sockfd;
+            sessions_[i].connectedAtMs = millis();
             return &sessions_[i];
         }
     }
     return nullptr;
 }
 
-void NetworkApiServer::releaseSession_(const uint32_t clientId) {
+void NetworkApiServer::releaseSession_(const int sockfd) {
     for (uint8_t i = 0; i < maxClientSessions; ++i) {
-        if (sessions_[i].inUse && sessions_[i].clientId == clientId) {
+        if (sessions_[i].inUse && sessions_[i].sockfd == sockfd) {
             sessions_[i] = ClientSession{};
             return;
         }
     }
+}
+
+bool NetworkApiServer::tokenMatches_(const char* candidateHex) const {
+    if (!authTokenConfigured_) {
+        return false;
+    }
+
+    uint8_t candidate[authTokenSize];
+    if (!hexDecode(candidateHex, candidate, authTokenSize)) {
+        return false;
+    }
+
+    // Constant-time compare - the token is still a secret even though the channel itself is now
+    // TLS-encrypted; no reason to leak timing information about how many leading bytes matched.
+    uint8_t diff = 0;
+    for (uint8_t i = 0; i < authTokenSize; ++i) {
+        diff |= candidate[i] ^ authToken_[i];
+    }
+    return diff == 0;
 }
 
 void NetworkApiServer::buildStatePayload_(JsonDocument& doc) const {

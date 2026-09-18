@@ -3,18 +3,17 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <ESPAsyncWebServer.h>
+#include <esp_https_server.h>
 
 #include "app/AppState.h"
-#include "net/SecureChannel.h"
 
-// The real control/telemetry protocol over WebSocket (/ws): JSON messages, full parity with what the
-// removed serial protocol used to offer (see docs/network-api.md). Every connection starts with a
-// plaintext handshake (SecureChannel) that derives a per-connection session key from a pre-shared
-// secret; every message after that - including the very first state snapshot - is AES-256-GCM sealed.
-// The device pushes a full state snapshot to a client once its handshake completes and to all
-// established clients on a timer; clients send write_setting/clear_errors/ping requests and get a
-// unicast reply.
+// The real control/telemetry protocol over WSS (/ws): JSON messages, full parity with what the
+// removed serial protocol used to offer (see docs/network-api.md). Real TLS (esp_https_server, not
+// ESPAsyncWebServer - see AGENTS.md "Secure Channel" for why), authenticated by a single pre-shared
+// token sent once per connection: encryption/integrity is TLS's job now, not ours. Every connection
+// starts unauthenticated; the server ignores everything from it except a matching `auth` message, and
+// closes it if that doesn't arrive in time. Once authenticated, it gets a full "state" snapshot and
+// then periodic broadcasts, same as before.
 class NetworkApiServer {
 public:
     explicit NetworkApiServer(FarmState& farmState);
@@ -24,32 +23,29 @@ public:
 
 private:
     static constexpr uint8_t maxClientSessions = 4;
-    static constexpr unsigned long handshakeTimeoutMs = 5000UL;
-    static constexpr size_t maxIncomingCiphertextLen = 512;
-    static constexpr size_t plaintextInBufferSize = 512;
-    static constexpr size_t plaintextOutBufferCap = 1536;
-    static constexpr size_t ciphertextOutBufferSize =
-        plaintextOutBufferCap + SecureChannel::counterSize + SecureChannel::tagSize;
+    static constexpr size_t authTokenSize = 32;
+    static constexpr unsigned long authTimeoutMs = 5000UL;
+    static constexpr size_t maxIncomingFrameLen = 512;
+    static constexpr size_t certBufferSize = 1024;
+    static constexpr size_t privateKeyBufferSize = 1024;
 
     struct ClientSession {
-        uint32_t clientId = 0;
+        int sockfd = -1;
         bool inUse = false;
-        unsigned long handshakeStartedAtMs = 0;
-        SecureChannel channel;
+        bool authenticated = false;
+        unsigned long connectedAtMs = 0;
     };
 
-    void handleEvent_(
-        AsyncWebSocket* server,
-        AsyncWebSocketClient* client,
-        AwsEventType type,
-        void* arg,
-        uint8_t* data,
-        size_t len
-    );
-    void handleHello_(AsyncWebSocketClient* client, ClientSession& session, const uint8_t* data, size_t len);
-    void handleMessage_(AsyncWebSocketClient* client, ClientSession& session, const uint8_t* data, size_t len);
-    void handleWriteSetting_(AsyncWebSocketClient* client, ClientSession& session, JsonVariantConst request);
-    void handleClearErrors_(AsyncWebSocketClient* client, ClientSession& session, JsonVariantConst request);
+    static esp_err_t handleWsRequest_(httpd_req_t* req);
+    static void broadcastWork_(void* arg);
+
+    // Both return false if the connection should be closed (auth failure) - handleWsRequest_ maps that
+    // to ESP_FAIL, which esp_http_server treats as "close this socket".
+    bool handleFrame_(httpd_req_t* req, ClientSession& session, const uint8_t* data, size_t len);
+    bool handleAuth_(httpd_req_t* req, ClientSession& session, JsonVariantConst request);
+    void handleMessage_(httpd_req_t* req, ClientSession& session, JsonVariantConst request);
+    void handleWriteSetting_(httpd_req_t* req, JsonVariantConst request);
+    void handleClearErrors_(httpd_req_t* req, JsonVariantConst request);
 
     void buildStatePayload_(JsonDocument& doc) const;
     void addSettings_(JsonObject settings) const;
@@ -57,21 +53,29 @@ private:
     void addActuators_(JsonObject actuators) const;
     void addErrors_(JsonObject errors) const;
 
-    void sendState_(AsyncWebSocketClient* client, ClientSession& session);
+    void sendState_(httpd_req_t* req);
     void broadcastState_();
-    void sendEncrypted_(AsyncWebSocketClient* client, ClientSession& session, const JsonDocument& doc);
-    void expireStaleHandshakes_(unsigned long now);
+    void sendJson_(httpd_req_t* req, const JsonDocument& doc) const;
+    void sendJsonAsync_(int sockfd, const JsonDocument& doc) const;
+    void expireStaleAuth_(unsigned long now);
 
-    ClientSession* findSession_(uint32_t clientId);
-    ClientSession* allocateSession_(uint32_t clientId);
-    void releaseSession_(uint32_t clientId);
+    ClientSession* findSession_(int sockfd);
+    ClientSession* allocateSession_(int sockfd);
+    void releaseSession_(int sockfd);
+    bool tokenMatches_(const char* candidateHex) const;
 
     FarmState& farm_;
-    AsyncWebServer server_{80};
-    AsyncWebSocket socket_{"/ws"};
-    unsigned long lastCleanupAt_ = 0;
+    httpd_handle_t server_ = nullptr;
     unsigned long lastBroadcastAt_ = 0;
+    uint8_t authToken_[authTokenSize] = {0};
+    bool authTokenConfigured_ = false;
     ClientSession sessions_[maxClientSessions];
+
+    // Kept as long-lived members, not init()-local stack buffers: httpd_ssl_config_t's documented
+    // "config doesn't have to stay valid after the call" only covers the top-level struct, not
+    // (unambiguously) the PEM buffers it points to - not worth gambling a use-after-free on.
+    char cert_[certBufferSize] = {0};
+    char privateKey_[privateKeyBufferSize] = {0};
 };
 
 #endif //THEMOONFARM_NETWORKAPISERVER_H
