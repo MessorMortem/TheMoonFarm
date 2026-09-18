@@ -162,7 +162,7 @@ void serviceNetwork() {
     static bool wasConnected = false;
     const bool isConnected = wifiProvisioning.isConnected();
     if (isConnected && !wasConnected) {
-        networkApiServer.init();
+        networkApiServer.init(wifiProvisioning.deviceName());
         ntpSync.notifyConnected();
     }
     wasConnected = isConnected;

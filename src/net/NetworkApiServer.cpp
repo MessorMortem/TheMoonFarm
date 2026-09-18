@@ -1,6 +1,7 @@
 #include "net/NetworkApiServer.h"
 
 #include <string.h>
+#include <ESPmDNS.h>
 
 #include "app/ErrorCodes.h"
 #include "app/ErrorLog.h"
@@ -41,7 +42,7 @@ NetworkApiServer::NetworkApiServer(FarmState& farmState)
     : farm_(farmState) {
 }
 
-void NetworkApiServer::init() {
+void NetworkApiServer::init(const char* hostname) {
     uint8_t token[authTokenSize];
     const bool tokenOk = RuntimeSecrets::loadNetworkApiAuthToken(token);
     const size_t certLen = RuntimeSecrets::loadNetworkApiCert(cert_, sizeof(cert_));
@@ -77,6 +78,13 @@ void NetworkApiServer::init() {
     httpd_register_uri_handler(server_, &wsUri);
 
     Serial.println(F("NETWORK API WSS SERVER STARTED"));
+
+    if (MDNS.begin(hostname)) {
+        MDNS.addService("wss", "tcp", 443);
+        Serial.println(F("MDNS STARTED"));
+    } else {
+        Serial.println(F("MDNS START FAILED"));
+    }
 }
 
 void NetworkApiServer::loop() {

@@ -31,10 +31,18 @@ namespace {
     constexpr unsigned long temperatureOutOfRangeErrorDelayMs = 60UL * 60UL * 1000UL;
     constexpr unsigned long fanNoRpmErrorDelayMs = 12UL * 1000UL;
 
-    // Applied to both fans whenever temperature-driven control is enabled, since there's no
-    // algorithmic duty computation yet (see updateFanControlMode_) - airflow should never just
-    // freeze at a stale/zero duty because a feature isn't implemented or its inputs are bad.
+    // Baseline duty while plant temperature is within target range, and the fallback whenever
+    // temperature-driven control is enabled but the plant sensor is invalid/implausible - airflow
+    // should never just freeze at a stale/zero duty because its inputs are bad.
     constexpr uint8_t safeVentilationDutyPercent = 30;
+
+    // Proportional response outside the target range: more cooling airflow per degree above max,
+    // less (but never below fanMinDutyPercent - see hardware note on fans never truly reaching 0 RPM
+    // in AGENTS.md) per degree below min, since unwanted cooling is the concern there, not overheating.
+    constexpr uint8_t fanMinDutyPercent = 10;
+    constexpr uint8_t fanMaxDutyPercent = 100;
+    constexpr float fanDutyPercentPerDegreeAboveMax = 15.0F;
+    constexpr float fanDutyPercentPerDegreeBelowMin = 10.0F;
 
     // Independent watchdog on top of the watering pulse's own duration_s cutoff: if the pump is
     // ever continuously commanded on for longer than its configured pulse length plus this margin,
@@ -251,6 +259,7 @@ void FarmController::updateWateringControl_(const unsigned long now) {
     if (!farm.watering.enabled) {
         farm.relays.pumpEnabled = false;
         wateringPulseStartedAt_ = 0;
+        soilDryStartedAt_ = 0;
         return;
     }
 
@@ -268,6 +277,15 @@ void FarmController::updateWateringControl_(const unsigned long now) {
         return;
     }
 
+    if (shouldStartSoilTriggeredWatering_(now)) {
+        // Reset the streak so a fresh dryTriggerDelaySeconds window is required before this can fire
+        // again - the same self-limiting shape as the humidifier diagnostic's re-arm logic.
+        soilDryStartedAt_ = 0;
+        farm.relays.pumpEnabled = true;
+        wateringPulseStartedAt_ = now;
+        return;
+    }
+
     const unsigned long intervalMs = static_cast<unsigned long>(farm.watering.intervalMinutes) * 60UL * msPerSecond;
     if (lastWateringCompletedAt_ != 0 && now - lastWateringCompletedAt_ < intervalMs) {
         return;
@@ -277,18 +295,64 @@ void FarmController::updateWateringControl_(const unsigned long now) {
     wateringPulseStartedAt_ = now;
 }
 
+bool FarmController::shouldStartSoilTriggeredWatering_(const unsigned long now) {
+    // Reactive safety trigger, independent of interval_min: the schedule is a baseline, this is "soil
+    // is drier than expected before the next scheduled pulse" - it deliberately isn't gated on the
+    // interval timer, only on the soil reading itself staying dry for a sustained window (debounces a
+    // single noisy reading, see dryTriggerDelaySeconds).
+    const bool soilReadableAndDry =
+        farm.soilMoisture.isValid && farm.soilMoisture.raw >= farm.soilMoistureSettings.dryThresholdRaw;
+
+    if (!soilReadableAndDry) {
+        soilDryStartedAt_ = 0;
+        return false;
+    }
+
+    if (soilDryStartedAt_ == 0) {
+        soilDryStartedAt_ = now;
+        return false;
+    }
+
+    return now - soilDryStartedAt_ >= soilSensorDryTriggerDelayMs_();
+}
+
 void FarmController::updateFanControlMode_() {
     if (farm.climateTargets.temperatureControlEnabled) {
-        // No algorithmic temperature-driven duty computation yet - fall back to a safe baseline
-        // ventilation duty instead of freezing at whatever duty was set before temperature control
-        // was enabled (which could be 0, i.e. no airflow at all).
-        farm.fanStatus.intakeDuty = safeVentilationDutyPercent;
-        farm.fanStatus.exhaustDuty = safeVentilationDutyPercent;
+        uint8_t duty = safeVentilationDutyPercent;
+        if (farm.plantClimate.isValid && !isClimateImplausible_(farm.plantClimate)) {
+            duty = computeTemperatureDrivenFanDuty_(
+                farm.plantClimate.temperature,
+                farm.climateTargets.temperatureMinC,
+                farm.climateTargets.temperatureMaxC
+            );
+        }
+        farm.fanStatus.intakeDuty = duty;
+        farm.fanStatus.exhaustDuty = duty;
         return;
     }
 
     farm.fanStatus.intakeDuty = farm.manualFan.intakeDuty;
     farm.fanStatus.exhaustDuty = farm.manualFan.exhaustDuty;
+}
+
+uint8_t FarmController::computeTemperatureDrivenFanDuty_(
+    const float temperatureC,
+    const uint8_t minC,
+    const uint8_t maxC
+) {
+    if (temperatureC > static_cast<float>(maxC)) {
+        const float excess = temperatureC - static_cast<float>(maxC);
+        const float duty = safeVentilationDutyPercent + excess * fanDutyPercentPerDegreeAboveMax;
+        return static_cast<uint8_t>(constrain(duty, safeVentilationDutyPercent, fanMaxDutyPercent));
+    }
+
+    if (temperatureC < static_cast<float>(minC)) {
+        const float deficit = static_cast<float>(minC) - temperatureC;
+        const float duty = safeVentilationDutyPercent - deficit * fanDutyPercentPerDegreeBelowMin;
+        return static_cast<uint8_t>(constrain(duty, fanMinDutyPercent, safeVentilationDutyPercent));
+    }
+
+    return safeVentilationDutyPercent;
 }
 
 void FarmController::updateFans_(const unsigned long now) {

@@ -44,7 +44,9 @@ private:
     void updateLampSchedule_();
     void updateHumidityControl_();
     void updateWateringControl_(unsigned long now);
+    bool shouldStartSoilTriggeredWatering_(unsigned long now);
     void updateFanControlMode_();
+    static uint8_t computeTemperatureDrivenFanDuty_(float temperatureC, uint8_t minC, uint8_t maxC);
     void updateFans_(unsigned long now);
     void runDiagnostics_(unsigned long now);
     void updateSensorDiagnostics_(unsigned long now);
@@ -101,6 +103,7 @@ private:
     unsigned long wateringPulseStartedAt_ = 0;
     unsigned long lastWateringCompletedAt_ = 0;
     unsigned long pumpContinuousOnStartedAt_ = 0;
+    unsigned long soilDryStartedAt_ = 0;
 };
 
 #endif //THEMOONFARM_FARMCONTROLLER_H

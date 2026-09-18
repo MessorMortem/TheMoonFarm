@@ -18,7 +18,10 @@ class NetworkApiServer {
 public:
     explicit NetworkApiServer(FarmState& farmState);
 
-    void init();
+    // hostname (e.g. "MoonController-F53A68", no ".local" suffix - see WifiProvisioning::deviceName())
+    // is advertised via mDNS once the server starts, so trusted clients can reach it as
+    // "<hostname>.local" instead of needing to know its IP.
+    void init(const char* hostname);
     void loop();
 
 private:

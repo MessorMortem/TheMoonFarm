@@ -172,8 +172,8 @@ Soil moisture sensor:
 
 - powered analog sensor board is enabled only for a measurement cycle, then powered back off to reduce corrosion,
 - polling interval is configured by `SoilMoistureSettings::pollIntervalSeconds`,
-- future watering automation inputs already exist in state: `dryThresholdRaw` and `dryTriggerDelaySeconds`,
-- current implementation reads and stores values only; it does not trigger watering yet.
+- drives a reactive watering trigger (`FarmController::shouldStartSoilTriggeredWatering_()`) - see "Watering
+  control" below.
 
 Buttons:
 
@@ -225,11 +225,20 @@ Humidifier safety interlock:
 - Testing mode bypasses this block by design (operator responsibility).
 
 Watering control (`updateWateringControl_()` in `FarmController`, runs every `loop()` after `updateHumidityControl_()`):
-a plain interval/duration pulse timer, not sensor-driven. When `watering.enabled`, fires an immediate first pulse (same
-"run on the first opportunity" convention as the soil-sensor poll), then waits `interval_min` between pulses, each
-`duration_s` long. When disabled, `farm.relays.pumpEnabled` is forced to `false` and any in-progress pulse is
-abandoned — this actuator never runs unattended by schedule if the owner hasn't opted in. A `duration_s` of `0` never
-starts a pulse at all.
+an interval/duration pulse timer, plus a reactive soil-moisture trigger layered on top. When `watering.enabled`,
+fires an immediate first pulse (same "run on the first opportunity" convention as the soil-sensor poll), then waits
+`interval_min` between pulses, each `duration_s` long. When disabled, `farm.relays.pumpEnabled` is forced to `false`
+and any in-progress pulse is abandoned — this actuator never runs unattended by schedule if the owner hasn't opted
+in. A `duration_s` of `0` never starts a pulse at all.
+
+`shouldStartSoilTriggeredWatering_()` can start a pulse **independently of `interval_min`** — deliberately not gated
+by the schedule timer, since it's a reactive safety response ("drier than expected before the next scheduled
+watering"), not a second schedule. Triggers when `farm.soilMoisture.raw >= soilMoistureSettings.dryThresholdRaw`
+continuously for `dryTriggerDelaySeconds` (debounces one noisy reading — see `soilSensorDryTriggerDelayMs_()`, which
+existed unused for a while before this was wired up). After it fires, the dry-streak timer resets, so it needs a
+full fresh `dryTriggerDelaySeconds` of continued dryness to fire again — self-limiting without an extra cooldown
+constant. If the soil sensor is disabled (`pollIntervalSeconds == 0`) or invalid, this path never fires and behavior
+is identical to the pre-existing pure-schedule watering.
 
 Watering pump safety interlock:
 
@@ -605,6 +614,11 @@ touching the code.
     a request handler for any of the target connections - it queues a callback via `httpd_queue_work()` (the
     documented pattern for pushing data from outside a handler's own request context), which then sends to every
     authenticated session's fd with `httpd_ws_send_frame_async()`.
+  - Once the WSS server starts successfully, also starts mDNS (`ESPmDNS`, part of the Arduino core, no `lib_deps`
+    entry needed) advertising the device's existing station hostname (`WifiProvisioning::deviceName()`, passed into
+    `init(hostname)`) and a `_wss._tcp` service on port `443` — lets a trusted client reach the device as
+    `<hostname>.local` instead of needing to know its IP. Purely a convenience; nothing else depends on it working
+    (a client that already knows the IP is unaffected if mDNS resolution fails on its network/OS).
 - `main.cpp`'s `serviceNetwork()` ties Wi-Fi and the API server together: pumps `wifiProvisioning.process()` every
   loop, and starts `networkApiServer` exactly once on the absent-to-connected transition (tracked via a local
   `wasConnected` flag).
@@ -682,10 +696,15 @@ Fan control has two modes, selected by `ClimateTargets::temperatureControlEnable
 
 - disabled (current default): fan duty follows `ManualFanSettings` — a static, user-set duty per fan, no automatic
   adjustment.
-- enabled: algorithmic fan duty should be adjusted to keep temperature in target range. **Not implemented yet** —
-  `updateFanControlMode_()` currently applies a fixed `safeVentilationDutyPercent` (30%) to both fans in this mode
-  instead of a real algorithm, so enabling temperature control still guarantees airflow rather than leaving duty
-  frozen at whatever it was before (see "Fault Handling Policy" below).
+- enabled: `computeTemperatureDrivenFanDuty_()` drives both fans off `farm.plantClimate.temperature` vs.
+  `climateTargets.temperatureMinC/MaxC` — simple proportional response, not a PID: within the target band, duty is
+  the `safeVentilationDutyPercent` baseline (30%); above `maxC`, duty increases by `fanDutyPercentPerDegreeAboveMax`
+  (15) per °C of excess, clamped to `fanMaxDutyPercent` (100); below `minC`, duty decreases by
+  `fanDutyPercentPerDegreeBelowMin` (10) per °C of deficit, clamped to `fanMinDutyPercent` (10 — never fully off,
+  matching the hardware's own floor and the "never let airflow fully stop" stance from "Fault Handling Policy"). If
+  the plant sensor is invalid/implausible, falls back to the flat `safeVentilationDutyPercent` baseline instead of
+  attempting the calculation — same "not dangerous, degrade to a safe default" bucket as before, this just replaces
+  what used to be the *only* behavior in this mode with the *fallback* behavior for when real data isn't available.
 
 Testing mode overrides whichever of these (manual or algorithmic) is currently in effect, the same as it overrides
 relays — see "Testing Mode Override".
@@ -718,8 +737,8 @@ works. When a failure is detected, the response depends on whether continuing wi
 - **Not dangerous** — degrade to a safe default and log the error, but don't block the function entirely. Examples:
   the lamp keeps following its schedule regardless of any sensor/diagnostic error state (it has no dependency on
   climate sensors to begin with); the fans fall back to a fixed `safeVentilationDutyPercent` instead of freezing at a
-  stale or zero duty when temperature-driven control is enabled but has no real algorithm (and, in the future, when
-  its sensor inputs are invalid).
+  stale or zero duty when the plant sensor feeding the temperature-driven algorithm is invalid/implausible (see
+  "Current Domain Design Intent").
 
 When adding a new diagnostic or actuator-control path, decide which bucket it falls into before writing the code —
 don't default to either blocking everything or ignoring the failure silently.

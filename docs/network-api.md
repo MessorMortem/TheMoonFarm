@@ -19,6 +19,9 @@ Control Surfaces" in `AGENTS.md`).
   pin/trust this exact certificate (`secrets_cert.pem`, distributed out of band by the device owner), not attempt
   normal CA-chain validation.
 - Hostname (also the router-visible device name) is `MoonController-<XXXXXX>`, derived from the chip's MAC address.
+  Also reachable as `MoonController-<XXXXXX>.local` via mDNS once the server starts, so a client that doesn't already
+  know the device's IP doesn't need it — mDNS resolution support varies by client OS/network, so this is a
+  convenience, not the only way to reach the device.
 - Every connection starts unauthenticated (§2); the server accepts exactly one message from it — `auth` — and closes
   the connection if that doesn't arrive within `5s`, or if it's wrong.
 
