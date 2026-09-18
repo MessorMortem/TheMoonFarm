@@ -566,19 +566,45 @@ Fan control has two modes, selected by `ClimateTargets::temperatureControlEnable
 - disabled (current default): fan duty follows `ManualFanSettings` — a static, user-set duty per fan, no automatic
   adjustment.
 - enabled: algorithmic fan duty should be adjusted to keep temperature in target range. **Not implemented yet** —
-  `updateFanControlMode_()` currently leaves `farm.fanStatus.*Duty` untouched in this mode.
+  `updateFanControlMode_()` currently applies a fixed `safeVentilationDutyPercent` (30%) to both fans in this mode
+  instead of a real algorithm, so enabling temperature control still guarantees airflow rather than leaving duty
+  frozen at whatever it was before (see "Fault Handling Policy" below).
 
 Testing mode overrides whichever of these (manual or algorithmic) is currently in effect, the same as it overrides
 relays — see "Testing Mode Override".
 
+The lamp now follows `LightSchedule` unconditionally (`updateLampSchedule_()` in `FarmController`, called every
+`loop()` before `updateActuators_()`): `farm.relays.lampEnabled` is derived purely from the current time of day vs.
+`startMinuteOfDay`/`endMinuteOfDay` (handles overnight spans that wrap past midnight; `start == end` means no
+schedule configured, lamp stays off). This is deliberately independent of sensor validity or any diagnostic error
+state — see "Fault Handling Policy".
+
 Future control logic, not yet implemented:
 
-- lamp follows schedule,
 - pump follows watering schedule,
-- humidifier follows humidity control targets.
+- humidifier follows humidity control targets (currently manual on/off only, subject to the safety interlock below).
 
 Testing mode must remain higher priority than all algorithmic outputs at hardware-application time, without stopping the
 algorithm from updating normal state.
+
+### Fault Handling Policy
+
+No new sensors are planned, so every failure (sensor read failure/implausible reading, an actuator not producing its
+expected effect) is detected indirectly — by timeout or trend, the same way `HumidifierUnderperformance` already
+works. When a failure is detected, the response depends on whether continuing without that input is dangerous:
+
+- **Dangerous** — actively guard against it by forcing the actuator off. Example: the humidifier is not backed by a
+  water-level sensor, so "on but humidity isn't rising" is treated as a proxy for "out of water," which is
+  potentially unsafe to leave running. `activeRelays()` forces `humidifierEnabled = false` while
+  `ErrorCode::HumidifierUnderperformance` is present, regardless of the commanded target.
+- **Not dangerous** — degrade to a safe default and log the error, but don't block the function entirely. Examples:
+  the lamp keeps following its schedule regardless of any sensor/diagnostic error state (it has no dependency on
+  climate sensors to begin with); the fans fall back to a fixed `safeVentilationDutyPercent` instead of freezing at a
+  stale or zero duty when temperature-driven control is enabled but has no real algorithm (and, in the future, when
+  its sensor inputs are invalid).
+
+When adding a new diagnostic or actuator-control path, decide which bucket it falls into before writing the code —
+don't default to either blocking everything or ignoring the failure silently.
 
 ## Style And Constraints
 

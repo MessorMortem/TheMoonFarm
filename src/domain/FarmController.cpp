@@ -30,6 +30,11 @@ namespace {
 
     constexpr unsigned long temperatureOutOfRangeErrorDelayMs = 60UL * 60UL * 1000UL;
     constexpr unsigned long fanNoRpmErrorDelayMs = 12UL * 1000UL;
+
+    // Applied to both fans whenever temperature-driven control is enabled, since there's no
+    // algorithmic duty computation yet (see updateFanControlMode_) - airflow should never just
+    // freeze at a stale/zero duty because a feature isn't implemented or its inputs are bad.
+    constexpr uint8_t safeVentilationDutyPercent = 30;
 }
 
 FarmController::FarmController(FarmState& farmState)
@@ -47,6 +52,7 @@ void FarmController::init() {
 void FarmController::loop() {
     const unsigned long now = millis();
     updateSensors_(now);
+    updateLampSchedule_();
     updateActuators_();
     updateFanControlMode_();
     updateFans_(now);
@@ -176,9 +182,41 @@ uint8_t FarmController::activeExhaustDuty(const FarmState& farm) {
     return farm.testingControl.modeEnabled ? farm.testingControl.exhaustDuty : farm.fanStatus.exhaustDuty;
 }
 
+void FarmController::updateLampSchedule_() {
+    // Time-of-day only - deliberately independent of sensor validity or any diagnostic error state.
+    // The lamp isn't a safety concern the way the humidifier is, and it has nothing else to fall back
+    // to: it must keep following its schedule regardless of what else on the board has failed.
+    const uint16_t nowMinuteOfDay = static_cast<uint16_t>(hour() * 60 + minute());
+    farm.relays.lampEnabled = isMinuteOfDayInSchedule_(
+        nowMinuteOfDay,
+        farm.lightSchedule.startMinuteOfDay,
+        farm.lightSchedule.endMinuteOfDay
+    );
+}
+
+bool FarmController::isMinuteOfDayInSchedule_(
+    const uint16_t nowMinuteOfDay,
+    const uint16_t startMinuteOfDay,
+    const uint16_t endMinuteOfDay
+) {
+    if (startMinuteOfDay == endMinuteOfDay) {
+        return false;
+    }
+
+    if (startMinuteOfDay < endMinuteOfDay) {
+        return nowMinuteOfDay >= startMinuteOfDay && nowMinuteOfDay < endMinuteOfDay;
+    }
+
+    return nowMinuteOfDay >= startMinuteOfDay || nowMinuteOfDay < endMinuteOfDay;
+}
+
 void FarmController::updateFanControlMode_() {
     if (farm.climateTargets.temperatureControlEnabled) {
-        // Algorithmic temperature-driven fan duty is not implemented yet; farm.fanStatus.*Duty is left as-is.
+        // No algorithmic temperature-driven duty computation yet - fall back to a safe baseline
+        // ventilation duty instead of freezing at whatever duty was set before temperature control
+        // was enabled (which could be 0, i.e. no airflow at all).
+        farm.fanStatus.intakeDuty = safeVentilationDutyPercent;
+        farm.fanStatus.exhaustDuty = safeVentilationDutyPercent;
         return;
     }
 

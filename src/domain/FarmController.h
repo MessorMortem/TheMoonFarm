@@ -41,6 +41,7 @@ private:
     void updateSensors_(unsigned long now);
     void updateSoilSensor_(unsigned long now);
     void updateActuators_();
+    void updateLampSchedule_();
     void updateFanControlMode_();
     void updateFans_(unsigned long now);
     void runDiagnostics_(unsigned long now);
@@ -52,6 +53,7 @@ private:
     void setDiagnosticErrorState_(ErrorCode code, bool isActive);
     static bool isClimateImplausible_(const ClimateState& climate);
     static bool isHumidityRisingExpected_(float humidityPercent);
+    static bool isMinuteOfDayInSchedule_(uint16_t nowMinuteOfDay, uint16_t startMinuteOfDay, uint16_t endMinuteOfDay);
     void readSensor_(SensorSlot sensorSlot, unsigned long now);
     void updateClimateState_(ClimateState& climate, float humidity, float temperature, unsigned long now) const;
     void startSoilSensorRead_();
