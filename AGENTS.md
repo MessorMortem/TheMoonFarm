@@ -53,11 +53,13 @@ constant or to a schematic net's GPIO assignment must be cross-checked against t
 
 - `src/main.cpp`: global object wiring, Arduino `setup()` and `loop()`.
 - `src/app/`: application state, board pin/config constants (`BoardConfig.h`, see `docs/pinout.md` for the
-  cross-checked pin table), EEPROM persistence, error codes/log helpers, and `SettingsWriter` (shared
-  setting validation/apply logic used by the network API).
+  cross-checked pin table), EEPROM persistence, error codes/log helpers, `SettingsWriter` (shared
+  setting validation/apply logic used by the network API), and `RuntimeSecrets` (loads the Network API's
+  pre-shared key from its own NVS partition — see "Secure Channel").
 - `src/domain/`: hardware-facing controller (`FarmController`).
 - `src/core/`: button handling and adjustment repeat helpers.
-- `src/net/`: Wi-Fi provisioning and the network API server (see "Network API").
+- `src/net/`: Wi-Fi provisioning, the network API server, and `SecureChannel` (see "Network API" / "Secure
+  Channel").
 - `src/ui/`: screen base class, LCD renderer, UI navigation/router, icons.
 - `src/ui/screens/`: concrete UI screens.
 - `lib/`: PlatformIO's project-local library slot, currently empty (just the default README). Actual library
@@ -68,6 +70,11 @@ constant or to a schematic net's GPIO assignment must be cross-checked against t
   settings).
 - `docs/pinout.md`: single source of truth for ESP32 GPIO assignments, matched between `BoardConfig.h` and the
   KiCad schematic.
+- `partitions.csv`: custom flash partition table (referenced via `board_build.partitions` in `platformio.ini`) — a
+  copy of the espressif32 platform's default with a small `secrets` NVS partition carved out of the unused `spiffs`
+  partition. See "Secure Channel".
+- `tools/generate_secrets_partition.py`: generates a fresh Network API pre-shared key and its flashable NVS
+  partition image. See "Secure Channel".
 
 ## Runtime Flow
 
@@ -87,9 +94,11 @@ Startup order matters:
 2. a short startup clock probe attempts to read the external RTC and, when valid, seeds `TimeLib` system time,
 3. `eepromStorage.init()` loads persisted settings and error memory into `appState.farm`,
 4. `farmController.init()` initializes sensors/relays/fans from loaded state,
-5. `wifiProvisioning.init()` starts non-blocking Wi-Fi connect/portal (see "Network API"),
-6. buttons are bound,
-7. `ui.init()` starts the screen lifecycle.
+5. `loadNetworkSecrets()` reads the Network API's pre-shared key from its NVS partition and configures
+   `SecureChannel` with it (see "Secure Channel") — must happen before anything can accept a WS connection,
+6. `wifiProvisioning.init()` starts non-blocking Wi-Fi connect/portal (see "Network API"),
+7. buttons are bound,
+8. `ui.init()` starts the screen lifecycle.
 
 Main loop:
 
@@ -593,9 +602,22 @@ touching the code.
 ### Secure Channel
 
 `src/net/SecureChannel.*` seals every Network API message after the initial handshake in AES-256-GCM, keyed per
-connection from a pre-shared secret (`src/app/Secrets.h`, gitignored — copy `Secrets.example.h` and fill in your own
-random 32 bytes; every trusted client needs the exact same key, distributed out of band). Full wire protocol:
-`docs/network-api.md` §2.
+connection from a pre-shared secret. Full wire protocol: `docs/network-api.md` §2.
+
+**Key provisioning.** The PSK deliberately never lives in the compiled firmware binary — it's read at boot from its
+own small NVS partition (`secrets`, see `partitions.csv`) via `RuntimeSecrets::loadNetworkApiPsk()`
+(`src/app/RuntimeSecrets.*`, using `Preferences` with an explicit `partition_label` the same way `EepromStorage`
+uses the default one for farm settings), then handed to `SecureChannel::configurePresharedKey()` once in `setup()`
+before anything network-related starts. `tools/generate_secrets_partition.py` generates a fresh random key and the
+matching NVS partition image (via the `esp-idf-nvs-partition-gen` PyPI package — official Espressif tooling, not a
+hand-rolled binary format) — flash that partition on its own with `esptool.py ... write_flash 0x290000
+secrets_partition.bin`, completely independent of reflashing the application. This means: the key never appears in
+a build artifact you might share/back up; rotating it is a ~1-second partition reflash, not a full rebuild; and
+`partitions.csv` was hand-edited to carve the `secrets` partition out of the (otherwise unused — this firmware has
+no filesystem) `spiffs` partition, leaving the farm's own `nvs` settings/error-log partition and the `app0`/`app1`
+offsets completely untouched, so key rotation can never disturb saved farm state. Every trusted client needs the
+exact same key from `secrets_key.hex` (gitignored, printed once by the generator script), distributed out of band —
+it is never sent over the network in any form, not even during the handshake.
 
 **Why not TLS.** ESP32's Arduino framework has no mature story for *server-side* TLS — `WiFiClientSecure` is built
 for outbound/client connections, and `wss://` server support is an open gap in `arduino-esp32` itself (see the

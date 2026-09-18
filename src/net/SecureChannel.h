@@ -6,9 +6,9 @@
 // Per-connection authenticated-encryption state for the Network API's WebSocket clients. Deliberately
 // not TLS: ESP32's Arduino framework has no mature story for *server-side* TLS (WiFiClientSecure is
 // built for outbound/client connections - see AGENTS.md "Secure Channel" for the full reasoning and
-// tradeoffs). Instead, a session key is derived per connection from a pre-shared secret
-// (app/Secrets.h) via HKDF-SHA256, and every message after the handshake is AES-256-GCM sealed - real
-// confidentiality and integrity, without a generic TLS record layer or X.509.
+// tradeoffs). Instead, a session key is derived per connection from a pre-shared secret via
+// HKDF-SHA256, and every message after the handshake is AES-256-GCM sealed - real confidentiality and
+// integrity, without a generic TLS record layer or X.509.
 class SecureChannel {
 public:
     static constexpr uint8_t nonceSize = 12;
@@ -18,10 +18,17 @@ public:
     static constexpr uint8_t handshakeNonceSize = 16;
     static constexpr uint8_t handshakeNonceHexSize = handshakeNonceSize * 2;
 
+    // Sets the pre-shared key every subsequent beginHandshake() call (on any SecureChannel instance)
+    // derives session keys from - call this once at boot with the key loaded via
+    // RuntimeSecrets::loadNetworkApiPsk(), before the network API starts accepting connections.
+    // Returns false (leaving no key configured, so every beginHandshake() fails closed) if psk is null
+    // or pskLen != keySize.
+    static bool configurePresharedKey(const uint8_t* psk, size_t pskLen);
+
     // Derives the session key from the client's handshake nonce (exactly handshakeNonceHexSize hex
     // chars) plus a freshly generated server nonce, written to serverNonceHexOut (needs at least
     // handshakeNonceHexSize + 1 bytes). Resets both message counters. Returns false (leaving the
-    // channel not established) if clientNonceHex is malformed.
+    // channel not established) if clientNonceHex is malformed or no pre-shared key has been configured.
     bool beginHandshake(const char* clientNonceHex, char* serverNonceHexOut, size_t serverNonceHexCap);
 
     // Encrypts plaintext (plaintextLen bytes) into outBuf as counter(8) || ciphertext || tag(16), using

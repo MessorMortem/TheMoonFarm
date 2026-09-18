@@ -6,8 +6,6 @@
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
 
-#include "app/Secrets.h"
-
 // The precompiled mbedTLS shipped with this Arduino-ESP32 framework build has MBEDTLS_HKDF_C and the
 // software mbedtls_gcm_* API compiled out (confirmed by inspecting libmbedcrypto.a - only
 // mbedtls_gcm_self_test survives, none of init/setkey/crypt_and_tag/auth_decrypt). It does ship the
@@ -19,6 +17,9 @@ namespace {
 constexpr char hkdfInfo[] = "themoonfarm-network-api-session-v1";
 constexpr uint8_t directionServerToClient = 0;
 constexpr uint8_t directionClientToServer = 1;
+
+uint8_t presharedKey[SecureChannel::keySize] = {0};
+bool presharedKeyConfigured = false;
 
 void writeCounterBE(uint8_t* out, const uint64_t counter) {
     for (uint8_t i = 0; i < SecureChannel::counterSize; ++i) {
@@ -104,12 +105,21 @@ bool hkdfSha256ExtractAndExpand32(
 }
 }
 
+bool SecureChannel::configurePresharedKey(const uint8_t* psk, const size_t pskLen) {
+    if (psk == nullptr || pskLen != keySize) {
+        return false;
+    }
+    memcpy(presharedKey, psk, keySize);
+    presharedKeyConfigured = true;
+    return true;
+}
+
 bool SecureChannel::beginHandshake(
     const char* clientNonceHex,
     char* serverNonceHexOut,
     const size_t serverNonceHexCap
 ) {
-    if (serverNonceHexCap < static_cast<size_t>(handshakeNonceHexSize) + 1) {
+    if (!presharedKeyConfigured || serverNonceHexCap < static_cast<size_t>(handshakeNonceHexSize) + 1) {
         return false;
     }
 
@@ -127,7 +137,7 @@ bool SecureChannel::beginHandshake(
 
     const bool derived = hkdfSha256ExtractAndExpand32(
         salt, sizeof(salt),
-        Secrets::networkApiPsk, Secrets::networkApiPskSize,
+        presharedKey, keySize,
         reinterpret_cast<const uint8_t*>(hkdfInfo), sizeof(hkdfInfo) - 1,
         key_
     );

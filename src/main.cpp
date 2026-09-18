@@ -8,6 +8,7 @@
 #include "app/AppState.h"
 #include "app/ClockModule.h"
 #include "app/EepromStorage.h"
+#include "app/RuntimeSecrets.h"
 #include "domain/FarmController.h"
 #include "ui/screens/testing/FanTestingScreen.h"
 #include "ui/screens/settings/HumiditySetScreen.h"
@@ -156,6 +157,15 @@ void runClockStartupProbe() {
     }
 }
 
+void loadNetworkSecrets() {
+    uint8_t psk[SecureChannel::keySize];
+    if (RuntimeSecrets::loadNetworkApiPsk(psk) && SecureChannel::configurePresharedKey(psk, sizeof(psk))) {
+        Serial.println(F("NETWORK API PSK LOADED"));
+    } else {
+        Serial.println(F("NETWORK API PSK NOT FOUND - SECURE CHANNEL DISABLED, NETWORK API UNUSABLE"));
+    }
+}
+
 void serviceNetwork() {
     wifiProvisioning.process();
 
@@ -182,6 +192,7 @@ void setup() {
 
     eepromStorage.init();
     farmController.init();
+    loadNetworkSecrets();
     wifiProvisioning.init();
 
     setupButtons();
