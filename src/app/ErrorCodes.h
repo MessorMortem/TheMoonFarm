@@ -16,6 +16,7 @@ enum class ErrorCode : uint8_t {
     FanIntakeCannotStop = 8,
     FanExhaustCannotStop = 9,
     NtpSyncFailed = 10,
+    WateringPumpOverrun = 11,
 };
 
 inline bool isValidErrorCode(const ErrorCode code) {
@@ -30,6 +31,7 @@ inline bool isValidErrorCode(const ErrorCode code) {
         case ErrorCode::FanIntakeCannotStop:
         case ErrorCode::FanExhaustCannotStop:
         case ErrorCode::NtpSyncFailed:
+        case ErrorCode::WateringPumpOverrun:
             return true;
         case ErrorCode::None:
         default:
@@ -54,6 +56,7 @@ inline void errorCodeToText(const ErrorCode code, char* outBuffer, const uint8_t
     static const char TXT_FAN_IN_NO_STOP[] PROGMEM = "INTAKE FAN FAILURE - NO RPM FEEDBACK";
     static const char TXT_FAN_OUT_NO_STOP[] PROGMEM = "EXHAUST FAN FAILURE - NO RPM FEEDBACK";
     static const char TXT_NTP_SYNC_FAILED[] PROGMEM = "NETWORK TIME SYNC FAILED";
+    static const char TXT_WATERING_OVERRUN[] PROGMEM = "WATERING PUMP ON TOO LONG - CHECK FOR LEAK";
 
     const char* textPtr = TXT_UNKNOWN;
     switch (code) {
@@ -89,6 +92,9 @@ inline void errorCodeToText(const ErrorCode code, char* outBuffer, const uint8_t
             break;
         case ErrorCode::NtpSyncFailed:
             textPtr = TXT_NTP_SYNC_FAILED;
+            break;
+        case ErrorCode::WateringPumpOverrun:
+            textPtr = TXT_WATERING_OVERRUN;
             break;
         default:
             textPtr = TXT_UNKNOWN;

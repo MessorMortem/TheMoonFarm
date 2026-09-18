@@ -35,6 +35,12 @@ namespace {
     // algorithmic duty computation yet (see updateFanControlMode_) - airflow should never just
     // freeze at a stale/zero duty because a feature isn't implemented or its inputs are bad.
     constexpr uint8_t safeVentilationDutyPercent = 30;
+
+    // Independent watchdog on top of the watering pulse's own duration_s cutoff: if the pump is
+    // ever continuously commanded on for longer than its configured pulse length plus this margin,
+    // something is wrong (stuck relay, state-machine bug) - flooding risk, so latch an error and cut
+    // power outside testing mode rather than trust the primary timer alone.
+    constexpr unsigned long pumpOverrunSafetyMarginS = 10UL;
 }
 
 FarmController::FarmController(FarmState& farmState)
@@ -53,6 +59,8 @@ void FarmController::loop() {
     const unsigned long now = millis();
     updateSensors_(now);
     updateLampSchedule_();
+    updateHumidityControl_();
+    updateWateringControl_(now);
     updateActuators_();
     updateFanControlMode_();
     updateFans_(now);
@@ -169,6 +177,9 @@ RelayState FarmController::activeRelays(const FarmState& farm) {
         if (!farm.climateTargets.humidityControlEnabled || hasBlockingHumidifierError(farm.errorLog)) {
             result.humidifierEnabled = false;
         }
+        if (isErrorPresent(farm.errorLog, ErrorCode::WateringPumpOverrun)) {
+            result.pumpEnabled = false;
+        }
     }
 
     return result;
@@ -208,6 +219,62 @@ bool FarmController::isMinuteOfDayInSchedule_(
     }
 
     return nowMinuteOfDay >= startMinuteOfDay || nowMinuteOfDay < endMinuteOfDay;
+}
+
+void FarmController::updateHumidityControl_() {
+    if (!farm.climateTargets.humidityControlEnabled) {
+        farm.relays.humidifierEnabled = false;
+        return;
+    }
+
+    if (!farm.plantClimate.isValid || isClimateImplausible_(farm.plantClimate)) {
+        // Can't confirm the target is actually being met without valid plant-area feedback - default
+        // to off, the safe side for an actuator already treated as potentially dangerous when
+        // unsupervised (see updateHumidifierDiagnostics_ / "Fault Handling Policy" in AGENTS.md).
+        farm.relays.humidifierEnabled = false;
+        return;
+    }
+
+    // Hysteresis band using the last commanded state as memory: turn on below min, off above max,
+    // hold steady in between so it doesn't chatter right at either threshold.
+    const float plantHumidity = farm.plantClimate.humidity;
+    if (farm.relays.humidifierEnabled) {
+        if (plantHumidity >= static_cast<float>(farm.climateTargets.humidityMaxPercent)) {
+            farm.relays.humidifierEnabled = false;
+        }
+    } else if (plantHumidity < static_cast<float>(farm.climateTargets.humidityMinPercent)) {
+        farm.relays.humidifierEnabled = true;
+    }
+}
+
+void FarmController::updateWateringControl_(const unsigned long now) {
+    if (!farm.watering.enabled) {
+        farm.relays.pumpEnabled = false;
+        wateringPulseStartedAt_ = 0;
+        return;
+    }
+
+    if (wateringPulseStartedAt_ != 0) {
+        const unsigned long durationMs = static_cast<unsigned long>(farm.watering.durationSeconds) * msPerSecond;
+        if (now - wateringPulseStartedAt_ >= durationMs) {
+            farm.relays.pumpEnabled = false;
+            lastWateringCompletedAt_ = now;
+            wateringPulseStartedAt_ = 0;
+        }
+        return;
+    }
+
+    if (farm.watering.durationSeconds == 0) {
+        return;
+    }
+
+    const unsigned long intervalMs = static_cast<unsigned long>(farm.watering.intervalMinutes) * 60UL * msPerSecond;
+    if (lastWateringCompletedAt_ != 0 && now - lastWateringCompletedAt_ < intervalMs) {
+        return;
+    }
+
+    farm.relays.pumpEnabled = true;
+    wateringPulseStartedAt_ = now;
 }
 
 void FarmController::updateFanControlMode_() {
@@ -374,6 +441,7 @@ void FarmController::runDiagnostics_(const unsigned long now) {
     updateHumidifierDiagnostics_(now, humidifierActive);
     updateTemperatureDiagnostics_(now);
     updateFanDiagnostics_(now, intakeDuty, exhaustDuty);
+    updateWateringOverrunDiagnostics_(now, relays.pumpEnabled);
 }
 
 void FarmController::updateSensorDiagnostics_(const unsigned long now) {
@@ -507,6 +575,32 @@ void FarmController::updateFanDiagnostics_(const unsigned long now, const uint8_
     } else {
         exhaustFanNoRpmStartedAt_ = 0;
         setDiagnosticErrorState_(ErrorCode::FanExhaustCannotStop, false);
+    }
+}
+
+void FarmController::updateWateringOverrunDiagnostics_(const unsigned long now, const bool pumpCommandedOn) {
+    if (farm.testingControl.modeEnabled) {
+        // Testing mode is an explicit manual/service override (operator responsibility) - not subject
+        // to the overrun cap, same as the humidifier interlock.
+        pumpContinuousOnStartedAt_ = 0;
+        return;
+    }
+
+    if (!pumpCommandedOn) {
+        pumpContinuousOnStartedAt_ = 0;
+        return;
+    }
+
+    if (pumpContinuousOnStartedAt_ == 0) {
+        pumpContinuousOnStartedAt_ = now;
+        return;
+    }
+
+    const unsigned long maxOnMs =
+        (static_cast<unsigned long>(farm.watering.durationSeconds) + pumpOverrunSafetyMarginS) * msPerSecond;
+
+    if (now - pumpContinuousOnStartedAt_ >= maxOnMs) {
+        setDiagnosticErrorState_(ErrorCode::WateringPumpOverrun, true);
     }
 }
 

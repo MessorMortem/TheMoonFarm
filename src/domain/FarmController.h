@@ -42,6 +42,8 @@ private:
     void updateSoilSensor_(unsigned long now);
     void updateActuators_();
     void updateLampSchedule_();
+    void updateHumidityControl_();
+    void updateWateringControl_(unsigned long now);
     void updateFanControlMode_();
     void updateFans_(unsigned long now);
     void runDiagnostics_(unsigned long now);
@@ -50,6 +52,7 @@ private:
     void updateHumidifierDiagnostics_(unsigned long now, bool humidifierActive);
     void updateTemperatureDiagnostics_(unsigned long now);
     void updateFanDiagnostics_(unsigned long now, uint8_t intakeDuty, uint8_t exhaustDuty);
+    void updateWateringOverrunDiagnostics_(unsigned long now, bool pumpCommandedOn);
     void setDiagnosticErrorState_(ErrorCode code, bool isActive);
     static bool isClimateImplausible_(const ClimateState& climate);
     static bool isHumidityRisingExpected_(float humidityPercent);
@@ -94,6 +97,10 @@ private:
 
     unsigned long intakeFanNoRpmStartedAt_ = 0;
     unsigned long exhaustFanNoRpmStartedAt_ = 0;
+
+    unsigned long wateringPulseStartedAt_ = 0;
+    unsigned long lastWateringCompletedAt_ = 0;
+    unsigned long pumpContinuousOnStartedAt_ = 0;
 };
 
 #endif //THEMOONFARM_FARMCONTROLLER_H

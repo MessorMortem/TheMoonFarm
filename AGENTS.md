@@ -195,6 +195,19 @@ Current diagnostic rules:
   valid/plausible.
 - `FanIntakeCannotStop` / `FanExhaustCannotStop`: treated as tach/fan failure. Active when RPM stays `0` for at least
   `12s` regardless of duty, because this hardware still reports idle RPM even at `0%` duty.
+- `WateringPumpOverrun`: independent watchdog on top of the watering pulse's own `duration_s` cutoff — active when
+  the pump relay is continuously commanded on (outside testing mode) for longer than `duration_s + 10s`. Catches a
+  stuck relay or state-machine bug the primary timer itself would otherwise miss; flooding is a real hazard, so this
+  is not something to self-clear.
+
+Humidity control (`updateHumidityControl_()` in `FarmController`, runs every `loop()` before `updateActuators_()`):
+targets **plant-area** humidity (`farm.plantClimate`), not intake — intake is only the sensor the underperformance
+diagnostic above uses to confirm the humidifier is having an effect, not the thing the target is meant to keep
+comfortable. Hysteresis against `humidityMinPercent`/`humidityMaxPercent`, using the last commanded state as memory
+(turn on below `min`, off above `max`, hold in between so it doesn't chatter at either threshold). If the plant DHT
+is invalid or implausible, or humidity control is disabled, `farm.relays.humidifierEnabled` is forced to `false` —
+without valid feedback there's no way to confirm the target is met, and this is the one actuator "Fault Handling
+Policy" already treats as dangerous to run unsupervised.
 
 Humidifier safety interlock:
 
@@ -202,6 +215,20 @@ Humidifier safety interlock:
   diagnostic is present **with `present=true`** (`DHT read failed`, `DHT implausible`, `HumidifierUnderperformance`).
   Historical entries with `present=false` must not block startup.
 - Testing mode bypasses this block by design (operator responsibility).
+
+Watering control (`updateWateringControl_()` in `FarmController`, runs every `loop()` after `updateHumidityControl_()`):
+a plain interval/duration pulse timer, not sensor-driven. When `watering.enabled`, fires an immediate first pulse (same
+"run on the first opportunity" convention as the soil-sensor poll), then waits `interval_min` between pulses, each
+`duration_s` long. When disabled, `farm.relays.pumpEnabled` is forced to `false` and any in-progress pulse is
+abandoned — this actuator never runs unattended by schedule if the owner hasn't opted in. A `duration_s` of `0` never
+starts a pulse at all.
+
+Watering pump safety interlock:
+
+- Outside testing mode, pump output is forcibly blocked while `WateringPumpOverrun` is present (see diagnostics
+  above) — same shape as the humidifier interlock, applied in `activeRelays()`.
+- Testing mode bypasses both the overrun watchdog and this block by design (operator responsibility), same as the
+  humidifier.
 
 Error timestamp semantics:
 
@@ -579,10 +606,8 @@ The lamp now follows `LightSchedule` unconditionally (`updateLampSchedule_()` in
 schedule configured, lamp stays off). This is deliberately independent of sensor validity or any diagnostic error
 state — see "Fault Handling Policy".
 
-Future control logic, not yet implemented:
-
-- pump follows watering schedule,
-- humidifier follows humidity control targets (currently manual on/off only, subject to the safety interlock below).
+All relays now have real control logic (lamp: schedule, humidifier: humidity target + safety interlock, pump:
+watering pulse timer + overrun interlock) — none are dead/manual-only outside testing mode anymore.
 
 Testing mode must remain higher priority than all algorithmic outputs at hardware-application time, without stopping the
 algorithm from updating normal state.
@@ -593,10 +618,13 @@ No new sensors are planned, so every failure (sensor read failure/implausible re
 expected effect) is detected indirectly — by timeout or trend, the same way `HumidifierUnderperformance` already
 works. When a failure is detected, the response depends on whether continuing without that input is dangerous:
 
-- **Dangerous** — actively guard against it by forcing the actuator off. Example: the humidifier is not backed by a
+- **Dangerous** — actively guard against it by forcing the actuator off. Examples: the humidifier is not backed by a
   water-level sensor, so "on but humidity isn't rising" is treated as a proxy for "out of water," which is
-  potentially unsafe to leave running. `activeRelays()` forces `humidifierEnabled = false` while
-  `ErrorCode::HumidifierUnderperformance` is present, regardless of the commanded target.
+  potentially unsafe to leave running (`activeRelays()` forces `humidifierEnabled = false` while
+  `ErrorCode::HumidifierUnderperformance` is present, regardless of the commanded target); the watering pump is
+  220V-relay-switched with no independent flow/level sensing either, and a stuck-on pump is a flooding risk, so it's
+  watched by an overrun timer on top of its own pulse duration (`ErrorCode::WateringPumpOverrun`, see "Watering pump
+  safety interlock") rather than trusting the primary schedule timer alone.
 - **Not dangerous** — degrade to a safe default and log the error, but don't block the function entirely. Examples:
   the lamp keeps following its schedule regardless of any sensor/diagnostic error state (it has no dependency on
   climate sensors to begin with); the fans fall back to a fixed `safeVentilationDutyPercent` instead of freezing at a

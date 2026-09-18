@@ -179,12 +179,12 @@ value).
 
 - `"all"`: clears the entire error log (history and all entries).
 - `"present"`: sets `present=false` on every existing entry, keeps history.
-- `"code"`: sets `present=false` on one entry, by `ErrorCode` number (`1..10`; `0`/`None` is invalid). Errors:
+- `"code"`: sets `present=false` on one entry, by `ErrorCode` number (`1..11`; `0`/`None` is invalid). Errors:
   `invalid_error_code`, `error_code_not_found`, or `unknown_action` for an unrecognized `action`.
 
 Valid codes: `1` DhtIntakeReadFailed, `2` DhtPlantReadFailed, `3` DhtIntakeImplausible, `4` DhtPlantImplausible,
 `5` HumidifierUnderperformance, `6` TemperatureLowOutOfRangePersistent, `7` TemperatureHighOutOfRangePersistent,
-`8` FanIntakeCannotStop, `9` FanExhaustCannotStop, `10` NtpSyncFailed.
+`8` FanIntakeCannotStop, `9` FanExhaustCannotStop, `10` NtpSyncFailed, `11` WateringPumpOverrun.
 
 ### 4.3 `ping`
 
