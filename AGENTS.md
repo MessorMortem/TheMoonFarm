@@ -573,17 +573,60 @@ touching the code.
 - `NetworkApiServer` wraps `ESPAsyncWebServer` + `AsyncWebSocket` on `/ws`, started once `WifiProvisioning` reports a
   station-mode connection (not served during AP/portal mode). It holds a `FarmState&` — same shared state the LCD UI
   reads/writes, per "Concurrent Control Surfaces" above, no separate state model.
-  - On `WS_EVT_CONNECT`, sends a full `"state"` snapshot to just that client.
-  - Every `loop()` tick (1000 ms cadence, same as `AsyncWebSocket::cleanupClients()`), broadcasts a fresh `"state"`
-    snapshot to all connected clients via `socket_.textAll(...)` — skipped entirely when `socket_.count() == 0`.
-  - `WS_EVT_DATA` is parsed as JSON and dispatched by `"type"`: `write_setting` goes through
-    `applySettingByKeyValue()` (`src/app/SettingsWriter.*`, the same validation/range logic serial used to have, now
-    transport-agnostic); `clear_errors` calls the existing `ErrorLog.h` helpers directly; `ping` gets `pong`. Replies
-    to writes/ping are unicast to the requesting client, never broadcast.
+  - On `WS_EVT_CONNECT`, allocates a `ClientSession` (see "Secure Channel" below) and waits for that client's
+    handshake — no state is sent until the handshake completes.
+  - Once a client's handshake completes, sends it a full `"state"` snapshot. Every `loop()` tick (1000 ms cadence,
+    same as `AsyncWebSocket::cleanupClients()`), broadcasts a fresh `"state"` snapshot to every client with a
+    completed handshake — each client gets its own AES-GCM-sealed copy (different session key/counter per
+    connection), not a single shared `socket_.textAll(...)` — skipped entirely when `socket_.count() == 0`.
+  - `WS_EVT_DATA`: before a client's handshake completes, only a `hello` text frame is accepted (see "Secure
+    Channel"); after, incoming binary frames are decrypted first, and only the recovered plaintext is parsed as JSON
+    and dispatched by `"type"`: `write_setting` goes through `applySettingByKeyValue()` (`src/app/SettingsWriter.*`,
+    the same validation/range logic serial used to have, now transport-agnostic); `clear_errors` calls the existing
+    `ErrorLog.h` helpers directly; `ping` gets `pong`. Replies to writes/ping are unicast (encrypted) to the
+    requesting client, never broadcast.
   - The event handler is a lambda capturing `this` (not a `static` function like the milestone-1 version) so it can
     reach `farm_` — `AsyncWebSocket::onEvent` takes a `std::function`, no extra dependency needed for this.
 - `main.cpp`'s `serviceNetwork()` ties the two together: pumps `wifiProvisioning.process()` every loop, and starts
   `networkApiServer` exactly once on the absent-to-connected transition (tracked via a local `wasConnected` flag).
+
+### Secure Channel
+
+`src/net/SecureChannel.*` seals every Network API message after the initial handshake in AES-256-GCM, keyed per
+connection from a pre-shared secret (`src/app/Secrets.h`, gitignored — copy `Secrets.example.h` and fill in your own
+random 32 bytes; every trusted client needs the exact same key, distributed out of band). Full wire protocol:
+`docs/network-api.md` §2.
+
+**Why not TLS.** ESP32's Arduino framework has no mature story for *server-side* TLS — `WiFiClientSecure` is built
+for outbound/client connections, and `wss://` server support is an open gap in `arduino-esp32` itself (see the
+project's git history / commit message for the sourced GitHub issue). Rather than fight that, or stand up a
+broker/proxy the device doesn't need yet (see "single controller" framing below), the device seals each WS message
+individually with AES-256-GCM using a session key derived (HKDF-SHA256) from a pre-shared secret and a fresh nonce
+exchanged per connection. This is not a generic TLS replacement — no X.509, no cipher-suite negotiation — but it
+gives real confidentiality and per-message integrity against the actual threat model (other, less-trusted devices on
+the same Wi-Fi segment), for a fraction of the flash cost: measured delta from adding this was **~5 KB** flash (the
+implementation reuses primitives already present rather than pulling in generic mbedTLS SSL/X.509 machinery).
+
+**Implementation notes for future work here:**
+- The precompiled mbedTLS shipped with this framework build has `MBEDTLS_HKDF_C` and the software `mbedtls_gcm_*`
+  API compiled out of `libmbedcrypto.a` (verified by inspecting the archive's symbols directly — only
+  `mbedtls_gcm_self_test` survives). Two workarounds, both already applied in `SecureChannel.cpp`: GCM uses the
+  hardware-accelerated `esp_aes_gcm_*` API (`aes/esp_aes_gcm.h`, same call shape as `mbedtls_gcm_*` — and faster,
+  since it runs on the AES peripheral) instead of the missing software one; HKDF is hand-rolled from
+  `mbedtls_md_hmac` (RFC 5869, simplified to a single expand iteration since the app only ever derives one
+  SHA-256-length key) instead of the missing `mbedtls_hkdf`. If a future mbedTLS/framework upgrade re-enables these,
+  there's no correctness reason to switch back — the hardware path is strictly better.
+- One `ClientSession` slot per connection (`NetworkApiServer::sessions_`, fixed capacity `maxClientSessions = 4`) —
+  a small, fixed-size table matching this codebase's "prefer fixed buffers" convention and the realistic number of
+  concurrent trusted clients (personal devices, not a public service). A connection whose handshake doesn't complete
+  within `handshakeTimeoutMs` (5 s) is closed and its slot freed.
+- Any AEAD failure (bad tag, out-of-order/replayed counter) closes the connection immediately rather than trying to
+  resync or skip the bad frame — cheap and unambiguous, and consistent with "Fault Handling Policy" below: a channel
+  that can't currently be trusted gets shut, not silently tolerated.
+- **Current framing choice**: single pre-shared key, one controller, multiple trusted clients (see the "smart
+  garden" note in project memory / past chat for the multi-controller future this deliberately defers). If the
+  project moves to multiple controllers, revisit whether a central broker (so clients authenticate once, not once
+  per device) is worth the added moving part, rather than extending this per-device scheme outward.
 
 ## Current Domain Design Intent
 

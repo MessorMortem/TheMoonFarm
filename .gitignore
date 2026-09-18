@@ -1,3 +1,4 @@
 .pio
 .DS_Store
 .idea/
+src/app/Secrets.h

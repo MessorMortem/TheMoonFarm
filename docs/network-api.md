@@ -9,32 +9,68 @@ Control Surfaces" in `AGENTS.md`).
 
 - Wi-Fi station connection, provisioned via `WifiProvisioning` (captive portal on first boot / when unconfigured;
   resettable from the on-device `WifiSettingsScreen`).
-- WebSocket endpoint: `ws://<device-ip-or-hostname>/ws` on port `80`.
+- WebSocket endpoint: `ws://<device-ip-or-hostname>/ws` on port `80` (plain `ws://`, not `wss://` — the channel is
+  encrypted at the application layer, see §2, not via TLS).
 - Hostname (also the router-visible device name) is `MoonController-<XXXXXX>`, derived from the chip's MAC address.
-- Messages: one JSON object per text frame, in both directions. Binary frames are not used.
+- Every connection starts with one plaintext JSON handshake exchange (§2), then **all** further messages in both
+  directions are binary WebSocket frames — no plaintext JSON travels over the wire after the handshake, including
+  the very first state snapshot.
 
-## 2. Message Envelope
+## 2. Secure Channel
+
+Not TLS — see AGENTS.md "Secure Channel" for why. A per-connection session key is derived from a pre-shared secret
+that every trusted client must be configured with out of band (ask the device owner for it; it is never sent over
+the network in any form). After the handshake, every message is individually AES-256-GCM sealed, giving real
+confidentiality and integrity per message.
+
+**Handshake** (the only plaintext exchange, and it never carries the secret itself):
+
+1. Client connects, then sends a text frame: `{"type":"hello","client_nonce":"<32 hex chars, 16 random bytes>"}`.
+2. Server replies with a text frame: `{"type":"hello_ack","server_nonce":"<32 hex chars, 16 random bytes>"}`, or
+   closes the connection if the `hello` was malformed.
+3. Both sides derive the same 32-byte session key: `HKDF-SHA256(salt = client_nonce || server_nonce, ikm = PSK,
+   info = "themoonfarm-network-api-session-v1", L = 32)` — RFC 5869, one expand iteration since the output is
+   exactly one SHA-256 block.
+4. From here on, every message (starting with the server's initial `state` snapshot — see §4.1) is a **binary**
+   frame shaped `counter(8 bytes, big-endian) || ciphertext || tag(16 bytes)`, AES-256-GCM, key = the derived
+   session key. The 12-byte GCM nonce is reconstructed on each side, never sent on the wire: `direction(1 byte: 0x00
+   server→client, 0x01 client→server) || 0x00 0x00 0x00 || counter(8 bytes, big-endian)`. Each direction keeps its
+   own counter starting at `0`, incrementing by exactly `1` per message; a received counter that doesn't exactly
+   match the expected next value is rejected (out of order, replayed, or corrupt — the underlying WS/TCP stream is
+   already ordered, so this is never legitimate).
+5. A failed handshake, or any frame that fails AEAD verification (wrong key, replayed/skipped counter, corrupted
+   ciphertext) after the handshake, closes the connection immediately. There is no partial trust or retry within a
+   connection — reconnect and redo the handshake.
+6. A connection that doesn't complete the handshake within `5s` of connecting is closed.
+
+Every JSON message described in §3–§5 below is exchanged exactly as before — the envelope and every field are
+unchanged — only the wire framing around it (plaintext text frame vs. sealed binary frame) differs before vs. after
+the handshake completes.
+
+## 3. Message Envelope
 
 Every message, in both directions, is a single JSON object with a `"type"` field that selects the rest of the shape.
+This is the plaintext that gets sealed into (or recovered from) the binary frames described in §2 once the
+handshake completes; `hello`/`hello_ack` (§2 step 1–2) are the only messages exempt, since no key exists yet.
 
-## 3. Server → Client Messages
+## 4. Server → Client Messages
 
-### 3.1 `state`
+### 4.1 `state`
 
-Sent once to a client immediately on connect, and then broadcast to **all** connected clients roughly every
-`1000 ms`. Clients don't need to request it — this is push telemetry, not request/response.
+Sent once to a client as soon as its handshake completes, and then broadcast to **all** clients with a completed
+handshake roughly every `1000 ms`. Clients don't need to request it — this is push telemetry, not request/response.
 
 ```json
 {
   "type": "state",
-  "settings": { "...": "see 3.1.1" },
-  "sensors": { "...": "see 3.1.2" },
-  "actuators": { "...": "see 3.1.3" },
-  "errors": { "...": "see 3.1.4" }
+  "settings": { "...": "see 4.1.1" },
+  "sensors": { "...": "see 4.1.2" },
+  "actuators": { "...": "see 4.1.3" },
+  "errors": { "...": "see 4.1.4" }
 }
 ```
 
-#### 3.1.1 `settings`
+#### 4.1.1 `settings`
 
 ```json
 {
@@ -49,7 +85,7 @@ Sent once to a client immediately on connect, and then broadcast to **all** conn
 
 `*_min`/`*_min_c`/`*_max_c` are user-configured targets; `light.*_min` are minutes-of-day (`0..1439`).
 
-#### 3.1.2 `sensors`
+#### 4.1.2 `sensors`
 
 ```json
 {
@@ -61,7 +97,7 @@ Sent once to a client immediately on connect, and then broadcast to **all** conn
 
 `last_read_ms`/`last_ok_ms` are device uptime (`millis()`), not wall-clock time.
 
-#### 3.1.3 `actuators`
+#### 4.1.3 `actuators`
 
 ```json
 {
@@ -83,7 +119,7 @@ testing-mode override and the humidifier safety interlock (humidifier is forced 
 humidity control is disabled or a blocking diagnostic error is present) — see `FarmController::activeRelays()` /
 `activeIntakeDuty()` / `activeExhaustDuty()` in `AGENTS.md`.
 
-#### 3.1.4 `errors`
+#### 4.1.4 `errors`
 
 ```json
 {
@@ -98,25 +134,25 @@ humidity control is disabled or a blocking diagnostic error is present) — see 
 real-time clock — not overwritten when `present` toggles back to `true`. If the RTC was never set, it's a
 monotonically increasing value from an arbitrary start, not a meaningful calendar date.
 
-### 3.2 `write_setting_result`
+### 4.2 `write_setting_result`
 
-Reply to a `write_setting` request (§4.1), unicast to the requesting client only.
+Reply to a `write_setting` request (§5.1), unicast to the requesting client only.
 
 ```json
 { "type": "write_setting_result", "ok": true }
 { "type": "write_setting_result", "ok": false, "error": "invalid_setting_or_value" }
 ```
 
-### 3.3 `clear_errors_result`
+### 4.3 `clear_errors_result`
 
-Reply to a `clear_errors` request (§4.2), unicast only.
+Reply to a `clear_errors` request (§5.2), unicast only.
 
 ```json
 { "type": "clear_errors_result", "ok": true }
 { "type": "clear_errors_result", "ok": false, "error": "invalid_error_code" }
 ```
 
-### 3.4 `pong`
+### 4.4 `pong`
 
 Reply to `{"type":"ping"}`.
 
@@ -124,18 +160,19 @@ Reply to `{"type":"ping"}`.
 { "type": "pong" }
 ```
 
-### 3.5 `error`
+### 4.5 `error`
 
-Malformed JSON, or an unrecognized `"type"`.
+Malformed JSON, or an unrecognized `"type"` — this is a §3-envelope error, distinct from the handshake-only
+`{"type":"error","message":"handshake_failed"}` (§2), which is the one message the server ever sends unencrypted.
 
 ```json
 { "type": "error", "message": "invalid_json" }
 { "type": "error", "message": "unknown_type" }
 ```
 
-## 4. Client → Server Messages
+## 5. Client → Server Messages
 
-### 4.1 `write_setting`
+### 5.1 `write_setting`
 
 ```json
 { "type": "write_setting", "key": "manual_fan.intake_duty", "value": 45 }
@@ -169,7 +206,7 @@ current `max` also raises `max` to match (and the reverse for lowering `max` bel
 Errors: `invalid_write_syntax` (missing `key`/`value`), `invalid_setting_or_value` (unknown key or out-of-range
 value).
 
-### 4.2 `clear_errors`
+### 5.2 `clear_errors`
 
 ```json
 { "type": "clear_errors", "action": "all" }
@@ -186,17 +223,20 @@ Valid codes: `1` DhtIntakeReadFailed, `2` DhtPlantReadFailed, `3` DhtIntakeImpla
 `5` HumidifierUnderperformance, `6` TemperatureLowOutOfRangePersistent, `7` TemperatureHighOutOfRangePersistent,
 `8` FanIntakeCannotStop, `9` FanExhaustCannotStop, `10` NtpSyncFailed, `11` WateringPumpOverrun.
 
-### 4.3 `ping`
+### 5.3 `ping`
 
 ```json
 { "type": "ping" }
 ```
 
-## 5. Client Implementation Notes
+## 6. Client Implementation Notes
 
-- Don't poll for state — connect once, read the immediate snapshot, then keep consuming the periodic broadcasts.
+- Don't poll for state — connect once, complete the handshake (§2), read the immediate snapshot, then keep consuming
+  the periodic broadcasts.
 - `write_setting`/`clear_errors` replies are unicast to the sender; they don't show up as a broadcast, so match them
   by request/response ordering on your own connection if you need to correlate them (there's no request ID — only
   one in flight per client is assumed for now).
 - A changed setting is reflected in the *next* broadcast, not synchronously in the write's reply — the reply only
   confirms whether the write was accepted.
+- Any AEAD decryption failure, and any handshake failure, means the server has already closed (or is about to
+  close) the connection — don't retry on the same connection, reconnect and redo the handshake from scratch.
