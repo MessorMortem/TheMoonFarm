@@ -1,0 +1,89 @@
+{
+  "type": "state",
+  "settings": {
+    "light": {
+      "start_min": 480,
+      "end_min": 1200
+    },
+    "humidity": {
+      "ctrl": true,
+      "min": 65,
+      "max": 80
+    },
+    "temperature": {
+      "ctrl": true,
+      "min_c": 20,
+      "max_c": 26
+    },
+    "watering": {
+      "enabled": true,
+      "interval_min": 150,
+      "duration_s": 3
+    },
+    "soil": {
+      "interval_s": 30,
+      "threshold_raw": 1433,
+      "delay_s": 300
+    },
+    "manual_fan": {
+      "intake_duty": 30,
+      "exhaust_duty": 30
+    }
+  },
+  "sensors": {
+    "intake": {
+      "valid": true,
+      "temp_c": 23.45,
+      "humidity_pct": 56.7,
+      "last_read_ms": 129041,
+      "last_ok_ms": 129041
+    },
+    "plant": {
+      "valid": true,
+      "temp_c": 22.1,
+      "humidity_pct": 72.3,
+      "last_read_ms": 126541,
+      "last_ok_ms": 126541
+    },
+    "soil": {
+      "valid": true,
+      "raw": 1620,
+      "moisture_pct": 60.44,
+      "last_read_ms": 126080,
+      "last_ok_ms": 126080
+    }
+  },
+  "actuators": {
+    "testing_mode": false,
+    "relay": {
+      "target": {
+        "pump": false,
+        "humidifier": false,
+        "lamp": true
+      },
+      "active": {
+        "pump": false,
+        "humidifier": false,
+        "lamp": true
+      }
+    },
+    "fan": {
+      "target": {
+        "intake_duty": 30,
+        "exhaust_duty": 30
+      },
+      "active": {
+        "intake_duty": 30,
+        "exhaust_duty": 30
+      },
+      "rpm": {
+        "intake": 900,
+        "exhaust": 880
+      }
+    }
+  },
+  "errors": {
+    "count": 0,
+    "entries": []
+  }
+}

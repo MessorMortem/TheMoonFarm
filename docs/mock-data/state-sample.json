@@ -1,0 +1,102 @@
+{
+  "type": "state",
+  "settings": {
+    "light": {
+      "start_min": 480,
+      "end_min": 240
+    },
+    "humidity": {
+      "ctrl": false,
+      "min": 65,
+      "max": 80
+    },
+    "temperature": {
+      "ctrl": false,
+      "min_c": 20,
+      "max_c": 26
+    },
+    "watering": {
+      "enabled": false,
+      "interval_min": 60,
+      "duration_s": 3
+    },
+    "soil": {
+      "interval_s": 30,
+      "threshold_raw": 1433,
+      "delay_s": 300
+    },
+    "manual_fan": {
+      "intake_duty": 0,
+      "exhaust_duty": 0
+    }
+  },
+  "sensors": {
+    "intake": {
+      "valid": false,
+      "temp_c": 0.0,
+      "humidity_pct": 0.0,
+      "last_read_ms": 129041,
+      "last_ok_ms": 0
+    },
+    "plant": {
+      "valid": false,
+      "temp_c": 0.0,
+      "humidity_pct": 0.0,
+      "last_read_ms": 126541,
+      "last_ok_ms": 0
+    },
+    "soil": {
+      "valid": true,
+      "raw": 4095,
+      "moisture_pct": 0.0,
+      "last_read_ms": 126080,
+      "last_ok_ms": 126080
+    }
+  },
+  "actuators": {
+    "testing_mode": false,
+    "relay": {
+      "target": {
+        "pump": false,
+        "humidifier": false,
+        "lamp": true
+      },
+      "active": {
+        "pump": false,
+        "humidifier": false,
+        "lamp": true
+      }
+    },
+    "fan": {
+      "target": {
+        "intake_duty": 0,
+        "exhaust_duty": 0
+      },
+      "active": {
+        "intake_duty": 0,
+        "exhaust_duty": 0
+      },
+      "rpm": {
+        "intake": 480,
+        "exhaust": 480
+      }
+    }
+  },
+  "errors": {
+    "count": 2,
+    "entries": [
+      {
+        "code": 2,
+        "present": true,
+        "last_seen_unix": 1790112202,
+        "text": "PLANT DHT SENSOR COMMUNICATION FAILURE"
+      },
+      {
+        "code": 1,
+        "present": true,
+        "last_seen_unix": 1790115583,
+        "text": "INTAKE DHT SENSOR COMMUNICATION FAILURE"
+      }
+    ]
+  }
+}

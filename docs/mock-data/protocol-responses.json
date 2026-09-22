@@ -1,0 +1,19 @@
+{
+  "_comment": "Non-state message shapes, transcribed from docs/network-api.md (not captured live - exercising these needs write_setting/clear_errors/bad-auth requests, which this mock set deliberately avoids sending to a real device).",
+
+  "ping": { "type": "ping" },
+  "pong": { "type": "pong" },
+
+  "write_setting_result_ok": { "type": "write_setting_result", "ok": true },
+  "write_setting_result_invalid_syntax": { "type": "write_setting_result", "ok": false, "error": "invalid_write_syntax" },
+  "write_setting_result_invalid_value": { "type": "write_setting_result", "ok": false, "error": "invalid_setting_or_value" },
+
+  "clear_errors_result_ok": { "type": "clear_errors_result", "ok": true },
+  "clear_errors_result_invalid_code": { "type": "clear_errors_result", "ok": false, "error": "invalid_error_code" },
+  "clear_errors_result_code_not_found": { "type": "clear_errors_result", "ok": false, "error": "error_code_not_found" },
+  "clear_errors_result_unknown_action": { "type": "clear_errors_result", "ok": false, "error": "unknown_action" },
+
+  "auth_failed": { "type": "error", "message": "auth_failed" },
+  "invalid_json": { "type": "error", "message": "invalid_json" },
+  "unknown_type": { "type": "error", "message": "unknown_type" }
+}

@@ -1,0 +1,37 @@
+{
+  "type": "state",
+  "settings": {
+    "light": { "start_min": 480, "end_min": 1200 },
+    "humidity": { "ctrl": true, "min": 65, "max": 80 },
+    "temperature": { "ctrl": true, "min_c": 20, "max_c": 26 },
+    "watering": { "enabled": true, "interval_min": 150, "duration_s": 3 },
+    "soil": { "interval_s": 30, "threshold_raw": 1433, "delay_s": 300 },
+    "manual_fan": { "intake_duty": 30, "exhaust_duty": 30 }
+  },
+  "sensors": {
+    "intake": { "valid": true, "temp_c": 23.45, "humidity_pct": 56.7, "last_read_ms": 900041, "last_ok_ms": 900041 },
+    "plant": { "valid": true, "temp_c": 22.1, "humidity_pct": 72.3, "last_read_ms": 900041, "last_ok_ms": 900041 },
+    "soil": { "valid": true, "raw": 1620, "moisture_pct": 60.44, "last_read_ms": 900041, "last_ok_ms": 900041 }
+  },
+  "actuators": {
+    "testing_mode": false,
+    "relay": {
+      "target": { "pump": false, "humidifier": false, "lamp": true },
+      "active": { "pump": false, "humidifier": false, "lamp": true }
+    },
+    "fan": {
+      "target": { "intake_duty": 30, "exhaust_duty": 30 },
+      "active": { "intake_duty": 30, "exhaust_duty": 30 },
+      "rpm": { "intake": 900, "exhaust": 880 }
+    }
+  },
+  "errors": {
+    "count": 4,
+    "entries": [
+      { "code": 1, "present": false, "last_seen_unix": 1790010000, "text": "INTAKE DHT SENSOR COMMUNICATION FAILURE" },
+      { "code": 2, "present": false, "last_seen_unix": 1790010500, "text": "PLANT DHT SENSOR COMMUNICATION FAILURE" },
+      { "code": 10, "present": false, "last_seen_unix": 1790050000, "text": "NETWORK TIME SYNC FAILED" },
+      { "code": 5, "present": true, "last_seen_unix": 1790116400, "text": "HUMIDIFIER PERFORMANCE INSUFFICIENT" }
+    ]
+  }
+}
