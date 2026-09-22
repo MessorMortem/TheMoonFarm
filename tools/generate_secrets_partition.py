@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["esp-idf-nvs-partition-gen"]
+# ///
 """Generates the Network API's secrets and the NVS partition image that carries them.
 
 Two secrets, neither of which lives in the compiled firmware (see src/net/NetworkApiServer.* /
@@ -15,11 +19,11 @@ Both are read at boot from their own small NVS partition ("secrets" in partition
 independently of the application binary. Rotating either is then just re-running this script and
 reflashing that one small partition, not rebuilding/reflashing the whole firmware.
 
-Requires: pip install esp-idf-nvs-partition-gen
 Requires: openssl on PATH (for the self-signed cert/key)
 
 Usage:
-    python3 tools/generate_secrets_partition.py
+    uv run tools/generate_secrets_partition.py
+    (or: pip install esp-idf-nvs-partition-gen, then python3 tools/generate_secrets_partition.py)
 
 Writes (all gitignored):
     secrets_partition.bin - flash this to the "secrets" partition's offset (see partitions.csv)
