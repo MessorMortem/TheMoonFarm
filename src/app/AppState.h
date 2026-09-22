@@ -17,6 +17,7 @@ enum class ScreenId : uint8_t {
     ManualFanSet = 9,
     ErrorLog = 10,
     WifiSettings = 11,
+    SoilSet = 12,
 };
 
 enum class MainScreenPage : uint8_t {

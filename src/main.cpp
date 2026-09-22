@@ -2,6 +2,7 @@
 #include <Wire.h>
 #include <LCD-I2C.h>
 #include <TimeLib.h>
+#include <esp_system.h>
 
 #include "app/BoardConfig.h"
 #include "core/Buttons.h"
@@ -20,6 +21,7 @@
 #include "ui/screens/settings/TemperatureSetScreen.h"
 #include "ui/screens/settings/WateringSetScreen.h"
 #include "ui/screens/settings/WifiSettingsScreen.h"
+#include "ui/screens/settings/SoilSetScreen.h"
 #include "ui/UI.h"
 #include "net/WifiProvisioning.h"
 #include "net/NetworkApiServer.h"
@@ -43,6 +45,7 @@ TemperatureSetScreen temperatureSetScreen(renderer, appState.farm, appState.ui);
 WateringSetScreen wateringSetScreen(renderer, appState.farm, appState.ui);
 ManualFanSetScreen manualFanSetScreen(renderer, appState.farm, appState.ui);
 ErrorLogScreen errorLogScreen(renderer, appState.farm, appState.ui);
+SoilSetScreen soilSetScreen(renderer, appState.farm, appState.ui);
 WifiProvisioning wifiProvisioning;
 NetworkApiServer networkApiServer(appState.farm);
 NtpSync ntpSync(appState.farm);
@@ -62,7 +65,8 @@ UI ui(
     wateringSetScreen,
     manualFanSetScreen,
     errorLogScreen,
-    wifiSettingsScreen
+    wifiSettingsScreen,
+    soilSetScreen
 );
 
 bool tryGetActionFromPin(uint8_t pin, UI::UiAction& action) {
@@ -115,6 +119,25 @@ void setupButtons() {
     bindButtonHandlers(BoardConfig::btnDownPin, ui);
     bindButtonHandlers(BoardConfig::btnConfirmPin, ui);
     bindButtonHandlers(BoardConfig::btnCancelPin, ui);
+}
+
+void logResetReason() {
+    const char* reasonText;
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON: reasonText = "POWER-ON"; break;
+        case ESP_RST_EXT: reasonText = "EXTERNAL PIN"; break;
+        case ESP_RST_SW: reasonText = "SOFTWARE (esp_restart)"; break;
+        case ESP_RST_PANIC: reasonText = "PANIC/EXCEPTION"; break;
+        case ESP_RST_INT_WDT: reasonText = "INTERRUPT WATCHDOG"; break;
+        case ESP_RST_TASK_WDT: reasonText = "TASK WATCHDOG"; break;
+        case ESP_RST_WDT: reasonText = "OTHER WATCHDOG"; break;
+        case ESP_RST_DEEPSLEEP: reasonText = "DEEP SLEEP WAKE"; break;
+        case ESP_RST_BROWNOUT: reasonText = "BROWNOUT"; break;
+        case ESP_RST_SDIO: reasonText = "SDIO"; break;
+        default: reasonText = "UNKNOWN"; break;
+    }
+    Serial.print(F("RESET REASON: "));
+    Serial.println(reasonText);
 }
 
 void runClockStartupProbe() {
@@ -176,6 +199,7 @@ void serviceNetwork() {
 void setup() {
     Serial.begin(115200);
     Serial.setDebugOutput(false);
+    logResetReason();
 
     Wire.begin(BoardConfig::displaySdaPin, BoardConfig::displaySclPin, BoardConfig::i2cClockHz);
     runClockStartupProbe();

@@ -18,6 +18,7 @@
 #include "ui/screens/settings/TemperatureSetScreen.h"
 #include "ui/screens/settings/WateringSetScreen.h"
 #include "ui/screens/settings/WifiSettingsScreen.h"
+#include "ui/screens/settings/SoilSetScreen.h"
 
 
 #ifndef RENDER_DELAY_MS
@@ -52,8 +53,9 @@ public:
         WateringSetScreen& wateringSetScreen,
         ManualFanSetScreen& manualFanSetScreen,
         ErrorLogScreen& errorLogScreen,
-        WifiSettingsScreen& wifiSettingsScreen
-    ): renderer(screenRenderer), farm(farmState), uiState(uiState), mainScreen(mainScreen), settingsScreen(settingsScreen), fanTestingScreen(fanTestingScreen), testingScreen(testingScreen), timeSetScreen(timeSetScreen), lightIntervalScreen(lightIntervalScreen), humiditySetScreen(humiditySetScreen), temperatureSetScreen(temperatureSetScreen), wateringSetScreen(wateringSetScreen), manualFanSetScreen(manualFanSetScreen), errorLogScreen(errorLogScreen), wifiSettingsScreen(wifiSettingsScreen) {}
+        WifiSettingsScreen& wifiSettingsScreen,
+        SoilSetScreen& soilSetScreen
+    ): renderer(screenRenderer), farm(farmState), uiState(uiState), mainScreen(mainScreen), settingsScreen(settingsScreen), fanTestingScreen(fanTestingScreen), testingScreen(testingScreen), timeSetScreen(timeSetScreen), lightIntervalScreen(lightIntervalScreen), humiditySetScreen(humiditySetScreen), temperatureSetScreen(temperatureSetScreen), wateringSetScreen(wateringSetScreen), manualFanSetScreen(manualFanSetScreen), errorLogScreen(errorLogScreen), wifiSettingsScreen(wifiSettingsScreen), soilSetScreen(soilSetScreen) {}
 
     void init();
 
@@ -92,6 +94,7 @@ private:
     ManualFanSetScreen& manualFanSetScreen;
     ErrorLogScreen& errorLogScreen;
     WifiSettingsScreen& wifiSettingsScreen;
+    SoilSetScreen& soilSetScreen;
 
     Screen* currentScreen = nullptr;
 };

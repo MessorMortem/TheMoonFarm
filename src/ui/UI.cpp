@@ -15,6 +15,7 @@ void UI::init() {
     manualFanSetScreen.init();
     errorLogScreen.init();
     wifiSettingsScreen.init();
+    soilSetScreen.init();
 
     showScreen(uiState.navigation.currentScreen);
 }
@@ -115,6 +116,8 @@ Screen* UI::getScreenById(const ScreenId screenId) {
             return &errorLogScreen;
         case ScreenId::WifiSettings:
             return &wifiSettingsScreen;
+        case ScreenId::SoilSet:
+            return &soilSetScreen;
         default:
             return nullptr;
     }
