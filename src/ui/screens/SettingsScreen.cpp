@@ -5,19 +5,20 @@
 namespace {
     constexpr uint8_t MENU_ITEM_BUFFER_SIZE = LCD_COLS + 1;
 
-    // DO NOT FIX \x08 char to \x00, cause \x00 will be interpreted as a line terminator
-    // library automatically does % 8 to such values so it's a hack how to keep code clean
-    // still using custom characters
-    const char SETTINGS_ITEM_0[] PROGMEM = "\x08 Time set";
-    const char SETTINGS_ITEM_1[] PROGMEM = "\x03 Light int.";
-    const char SETTINGS_ITEM_2[] PROGMEM = "\x04 Humidity";
-    const char SETTINGS_ITEM_3[] PROGMEM = "\x05 Watering";
-    const char SETTINGS_ITEM_4[] PROGMEM = "\x06 Temp.";
-    const char SETTINGS_ITEM_5[] PROGMEM = "\x07 Manual";
-    const char SETTINGS_ITEM_6[] PROGMEM = "! Error Log";
-    const char SETTINGS_ITEM_7[] PROGMEM = "  Testing";
-    const char SETTINGS_ITEM_8[] PROGMEM = "W Wi-Fi";
-    const char SETTINGS_ITEM_9[] PROGMEM = "  Soil";
+    // Column where a dynamically-loaded item icon (see SETTINGS_ITEM_ICONS/drawItemIcon_) lands - the
+    // leading two-space placeholder built into each label below reserves this cell.
+    constexpr uint8_t ICON_COL = 2;
+
+    const char SETTINGS_ITEM_0[] PROGMEM = "  Time set";
+    const char SETTINGS_ITEM_1[] PROGMEM = "  Light int.";
+    const char SETTINGS_ITEM_2[] PROGMEM = "  Humidity";
+    const char SETTINGS_ITEM_3[] PROGMEM = "  Watering";
+    const char SETTINGS_ITEM_4[] PROGMEM = "  Temp.";
+    const char SETTINGS_ITEM_5[] PROGMEM = "  Manual";
+    const char SETTINGS_ITEM_6[] PROGMEM = "  Soil";
+    const char SETTINGS_ITEM_7[] PROGMEM = "  Wi-Fi";
+    const char SETTINGS_ITEM_8[] PROGMEM = "  Testing";
+    const char SETTINGS_ITEM_9[] PROGMEM = "! Error Log";
 
     const char* const SETTINGS_ITEMS[] PROGMEM = {
         SETTINGS_ITEM_0,
@@ -30,6 +31,23 @@ namespace {
         SETTINGS_ITEM_7,
         SETTINGS_ITEM_8,
         SETTINGS_ITEM_9,
+    };
+
+    // Per-item icon, same indexing as SETTINGS_ITEMS above - nullptr means no icon (the label's own
+    // two-space/literal prefix is left showing as-is). Only up to 2 of these are ever on screen at once
+    // (current item + next-item preview), so drawItemIcon_ loads whichever ones are needed into the two
+    // shared CGRAM slots instead of every item owning a permanent slot.
+    const byte* const SETTINGS_ITEM_ICONS[] PROGMEM = {
+        CLOCK,
+        LAMP,
+        HUMIDITY,
+        WATERING,
+        CELCIUS,
+        BLOWER,
+        SOIL,
+        WIFI,
+        nullptr,
+        nullptr,
     };
 
     constexpr uint8_t SETTINGS_ITEM_COUNT = sizeof(SETTINGS_ITEMS) / sizeof(SETTINGS_ITEMS[0]);
@@ -54,6 +72,9 @@ void SettingsScreen::render() {
 
     renderer.print(0, 0, "%c %-12s %c", 1, currentItem, 2);
     renderer.print(0, 1, "  %s", nextItem);
+
+    drawItemIcon_(uiState.navigation.settingsItemIndex, 0);
+    drawItemIcon_(nextItemIndex, 1);
 }
 
 void SettingsScreen::onUpClick() {
@@ -81,16 +102,16 @@ void SettingsScreen::onConfirmClick() {
             requestScreen(ScreenId::ManualFanSet);
             break;
         case 6:
-            requestScreen(ScreenId::ErrorLog);
+            requestScreen(ScreenId::SoilSet);
             break;
         case 7:
-            requestScreen(ScreenId::Testing);
-            break;
-        case 8:
             requestScreen(ScreenId::WifiSettings);
             break;
+        case 8:
+            requestScreen(ScreenId::Testing);
+            break;
         case 9:
-            requestScreen(ScreenId::SoilSet);
+            requestScreen(ScreenId::ErrorLog);
             break;
         default:
             break;
@@ -108,10 +129,25 @@ void SettingsScreen::onCancelClick() {
 void SettingsScreen::loadSymbols() {
     renderer.createProgmemChar(1, ARROW_RIGHT);
     renderer.createProgmemChar(2, ARROW_LEFT);
-    renderer.createProgmemChar(3, LAMP);
-    renderer.createProgmemChar(4, HUMIDITY);
-    renderer.createProgmemChar(5, WATERING);
-    renderer.createProgmemChar(6, CELCIUS);
-    renderer.createProgmemChar(7, BLOWER);
-    renderer.createProgmemChar(8, CLOCK);
+
+    // Slots 3/4 hold whatever item icons drawItemIcon_ loads into them - CGRAM may still hold glyphs
+    // left over from whichever screen ran before us, so forget what's cached and let the first render()
+    // reprogram both from scratch.
+    loadedIcon_[0] = nullptr;
+    loadedIcon_[1] = nullptr;
+}
+
+void SettingsScreen::drawItemIcon_(const uint8_t itemIndex, const uint8_t row) {
+    const auto* icon = reinterpret_cast<const byte*>(pgm_read_ptr(&SETTINGS_ITEM_ICONS[itemIndex]));
+    if (icon == nullptr) {
+        return;
+    }
+
+    const uint8_t slot = static_cast<uint8_t>(3 + row);
+    if (icon != loadedIcon_[row]) {
+        renderer.createProgmemChar(slot, icon);
+        loadedIcon_[row] = icon;
+    }
+
+    renderer.write(ICON_COL, row, slot);
 }

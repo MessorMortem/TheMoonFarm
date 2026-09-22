@@ -19,5 +19,7 @@ extern const byte ARROW_RIGHT[8] PROGMEM;
 extern const byte ARROW_LEFT[8] PROGMEM;
 extern const byte BUG[8] PROGMEM;
 extern const byte CLOCK[8] PROGMEM;
+extern const byte SOIL[8] PROGMEM;
+extern const byte WIFI[8] PROGMEM;
 
 #endif //THEMOONFARM_ICONS_H

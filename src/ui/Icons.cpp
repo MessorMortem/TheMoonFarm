@@ -164,3 +164,25 @@ const byte CLOCK[8] PROGMEM = {
     B00000,
     B00000
 };
+
+const byte SOIL[8] PROGMEM = {
+    B11111,
+    B00000,
+    B01010,
+    B10101,
+    B00000,
+    B01010,
+    B11111,
+    B00000
+};
+
+const byte WIFI[8] PROGMEM = {
+    B00000,
+    B01110,
+    B10001,
+    B00100,
+    B01010,
+    B00000,
+    B00100,
+    B00000
+};
