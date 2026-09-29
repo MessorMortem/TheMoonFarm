@@ -1,7 +1,7 @@
 {
-  "name": "frontend",
+  "name": "themoonfarm",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -67,13 +67,16 @@
     },
     "linux": {
       "target": [
-        "AppImage",
-        "deb"
+        "AppImage"
       ],
-      "category": "Utility",
-      "maintainer": "TheMoonFarm"
+      "category": "Utility"
     },
     "afterPack": "electron/afterPack.cjs"
   },
-  "productName": "TheMoonFarm"
+  "productName": "TheMoonFarm",
+  "repository": {
+    "type": "git",
+    "url": "ssh://git@git-ssh.encome.eu.org/Moon/TheMoonFarm.git"
+  },
+  "desktopName": "TheMoonFarm.desktop"
 }

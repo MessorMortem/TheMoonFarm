@@ -53,7 +53,6 @@ jobs:
           path: |
             frontend/release/*.exe
             frontend/release/*.AppImage
-            frontend/release/*.deb
           retention-days: 30
 
       # Optional: needs a repository secret RELEASE_TOKEN (Forgejo access token with write:repository).
@@ -70,7 +69,7 @@ jobs:
             id=$(curl -fsS -X POST -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' \
               -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\"}" "$API/releases" | sed -n 's/.*"id":\([0-9]*\).*/\1/p' | head -n1)
           fi
-          for f in release/*.exe release/*.AppImage release/*.deb; do
+          for f in release/*.exe release/*.AppImage; do
             [ -f "$f" ] || continue
             curl -fsS -X POST -H "Authorization: token $TOKEN" -F "attachment=@$f" "$API/releases/$id/assets?name=$(basename "$f")"
           done
