@@ -1,0 +1,102 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { GetHistoryRequest, HistoryReply, HistoryRecord, HistorySummary } from '../api/types';
+
+const WINDOW_HOURS = 24;
+const PAGE_LIMIT = 64;
+const PAGE_GUARD = 200; // hard stop against a misbehaving `more`/`next` pair looping forever
+
+function dedupSort(records: HistoryRecord[]): HistoryRecord[] {
+  const byCursor = new Map<number, HistoryRecord>();
+  for (const record of records) byCursor.set(record.c, record);
+  return Array.from(byCursor.values()).sort((a, b) => a.t - b.t || a.c - b.c);
+}
+
+export function useHistory(sendGetHistory: (request: GetHistoryRequest) => Promise<HistoryReply>, historySummary: HistorySummary | undefined) {
+  const [records, setRecords] = useState<HistoryRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const lastLoadedNextRef = useRef<number | null>(null);
+  const loadingRef = useRef(false);
+
+  const loadAll = useCallback(async () => {
+    if (loadingRef.current) return;
+    loadingRef.current = true;
+    setLoading(true);
+    setError(null);
+
+    const sinceUnix = Math.floor(Date.now() / 1000) - WINDOW_HOURS * 3600;
+    let all: HistoryRecord[] = [];
+    let request: GetHistoryRequest = { since_unix: sinceUnix, limit: PAGE_LIMIT };
+    let more = true;
+    let guard = 0;
+
+    while (more && guard < PAGE_GUARD) {
+      guard++;
+      const reply = await sendGetHistory(request);
+      if (!reply.ok) {
+        setError(reply.error ?? 'history_unavailable');
+        more = false;
+        break;
+      }
+      all = all.concat(reply.records);
+      lastLoadedNextRef.current = reply.next;
+      more = reply.more;
+      request = { from: reply.next, limit: PAGE_LIMIT };
+    }
+
+    setRecords(dedupSort(all));
+    setLoading(false);
+    loadingRef.current = false;
+  }, [sendGetHistory]);
+
+  useEffect(() => {
+    void loadAll();
+    // Deliberately not re-running on every sendGetHistory identity change once mounted - reload() is
+    // exposed for an explicit refresh instead, so switching mock scenarios etc. doesn't spam refetches.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Live tail: once the initial load has finished, watch the summary's cursor from the periodic `state`
+  // broadcast and pull in only what's new instead of re-downloading everything (docs/network-api.md §5.4).
+  const summaryReady = historySummary?.ready ?? false;
+  const summaryNext = historySummary?.ready ? historySummary.next : undefined;
+
+  useEffect(() => {
+    if (!summaryReady || summaryNext === undefined) return;
+    if (lastLoadedNextRef.current === null) return;
+    if (summaryNext === lastLoadedNextRef.current) return;
+    if (loadingRef.current) return;
+
+    let cancelled = false;
+
+    (async () => {
+      loadingRef.current = true;
+      let from = lastLoadedNextRef.current!;
+      let appended: HistoryRecord[] = [];
+      let more = true;
+      let guard = 0;
+
+      while (more && guard < PAGE_GUARD) {
+        guard++;
+        const reply = await sendGetHistory({ from, limit: PAGE_LIMIT });
+        if (!reply.ok || cancelled) break;
+        appended = appended.concat(reply.records);
+        from = reply.next;
+        lastLoadedNextRef.current = reply.next;
+        more = reply.more;
+      }
+
+      if (!cancelled && appended.length > 0) {
+        setRecords((prev) => dedupSort(prev.concat(appended)));
+      }
+      loadingRef.current = false;
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [summaryReady, summaryNext, sendGetHistory]);
+
+  return { records, loading, error, reload: loadAll };
+}
