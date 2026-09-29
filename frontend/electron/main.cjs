@@ -2,10 +2,16 @@
 // self-signed certificate, which a browser can only reach after a manual exception. Here the user supplies the
 // controller's certificate (secrets_cert.pem) and we accept exactly that certificate for that host - pinning,
 // not "accept anything".
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const dgram = require('node:dgram');
+
+// Windows/Linux: no menu bar and no separate title bar - the app header doubles as the title bar and the system's own
+// minimize/maximize/close buttons are overlaid on its right edge (titleBarOverlay keeps snap layouts etc. working).
+// macOS keeps its native window, which already looks right. TITLE_BAR_HEIGHT must match the header's toolbar height.
+const isMac = process.platform === 'darwin';
+const TITLE_BAR_HEIGHT = 56;
 
 const pinnedCerts = new Map(); // lower-cased hostname -> normalized PEM body
 
@@ -58,6 +64,12 @@ function createWindow() {
     minHeight: 600,
     backgroundColor: '#0b0f0d',
     title: 'TheMoonFarm',
+    ...(isMac
+      ? {}
+      : {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: { color: '#0a0d0b', symbolColor: '#e6efe9', height: TITLE_BAR_HEIGHT },
+        }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -111,6 +123,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 app.whenReady().then(() => {
+  if (!isMac) Menu.setApplicationMenu(null);
   requestLocalNetworkAccess();
   createWindow();
 });

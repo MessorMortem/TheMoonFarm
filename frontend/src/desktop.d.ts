@@ -2,6 +2,7 @@
 interface Window {
   moonfarm?: {
     isDesktop: true;
+    platform: string;
     setPinnedCert: (host: string, pem: string) => Promise<void>;
     onCertRejected: (callback: (info: CertRejection) => void) => () => void;
   };

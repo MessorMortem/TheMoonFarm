@@ -37,6 +37,17 @@ const STATUS_META: Record<ConnectionStatus, { label: string; color: 'default' | 
   mock: { label: 'Mock data', color: 'primary' },
 };
 
+// Desktop app on Windows/Linux draws no title bar of its own (see electron/main.cjs): this header is the title bar. The
+// empty parts of it drag the window, interactive parts opt out, and the right edge stays clear for the system buttons.
+const customTitleBar = typeof window !== 'undefined' && !!window.moonfarm && window.moonfarm.platform !== 'darwin';
+const customTitleBarSx = {
+  gap: 2,
+  minHeight: '56px !important', // must equal TITLE_BAR_HEIGHT in electron/main.cjs
+  WebkitAppRegion: 'drag',
+  paddingRight: 'calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 16px)',
+  '& button, & .MuiChip-root, & input, & [role="button"]': { WebkitAppRegion: 'no-drag' },
+} as const;
+
 export function ConnectionBar({
   status,
   mockScenarioId,
@@ -104,7 +115,7 @@ export function ConnectionBar({
 
   return (
     <AppBar position="sticky" elevation={0}>
-      <Toolbar sx={{ gap: 2 }}>
+      <Toolbar sx={customTitleBar ? customTitleBarSx : { gap: 2 }}>
         <SpaIcon color="primary" />
         <Typography variant="h6" sx={{ flexShrink: 0 }}>
           TheMoonFarm

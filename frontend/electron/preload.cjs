@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('moonfarm', {
   isDesktop: true,
+  platform: process.platform,
   // Pin (or, with an empty pem, unpin) the certificate accepted for a controller host.
   setPinnedCert: (host, pem) => ipcRenderer.invoke('moonfarm:set-pinned-cert', host, pem),
   // Called when the controller's certificate was refused, with details for the UI to show.
