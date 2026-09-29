@@ -56,9 +56,17 @@ the rest of the shape — exchanged as plain WebSocket text frames, since TLS al
 Sent once to a client as soon as it authenticates (§2), and then broadcast to **all** authenticated clients roughly
 every `1000 ms`. Clients don't need to request it — this is push telemetry, not request/response.
 
+`clock.epoch` (`"utc"`) states that every Unix timestamp in the API (`errors.entries[].last_seen_unix`,
+`history.oldest_unix`, history record `t`, the `since_unix` request field) is real UTC. **Firmware from before this
+field existed omits `clock` and sent local wall time (UTC+3) in those places**, i.e. timestamps 3 h ahead of real UTC;
+a client that must talk to both should treat a missing `clock.epoch` as "add 3 h to the device value" (the web frontend
+does, see `frontend/src/utils/deviceTime.ts`). The controller itself still runs on local time internally
+(`src/app/TimeZone.h`); it converts only at the API boundary.
+
 ```json
 {
   "type": "state",
+  "clock": { "epoch": "utc" },
   "settings": { "...": "see 4.1.1" },
   "sensors": { "...": "see 4.1.2" },
   "actuators": { "...": "see 4.1.3" },
@@ -146,7 +154,7 @@ range for **1 hour** continuously while the corresponding control loop is enable
 range (or control is disabled). Use the history log (§4.6) to see shorter excursions and every raise/clear transition —
 `last_seen_unix` below is only the *first* detection.
 
-`last_seen_unix` is the first-detected timestamp for that error code, in Unix epoch seconds from the device's
+`last_seen_unix` is the first-detected timestamp for that error code, in Unix epoch seconds (UTC, see `clock.epoch` in §4.1) from the device's
 real-time clock — not overwritten when `present` toggles back to `true`. If the RTC was never set, it's a
 monotonically increasing value from an arbitrary start, not a meaningful calendar date.
 

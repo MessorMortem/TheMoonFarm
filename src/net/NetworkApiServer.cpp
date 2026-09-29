@@ -7,6 +7,7 @@
 #include "app/ErrorLog.h"
 #include "app/RuntimeSecrets.h"
 #include "app/SettingsWriter.h"
+#include "app/TimeZone.h"
 #include "domain/FarmController.h"
 
 namespace {
@@ -335,7 +336,7 @@ void NetworkApiServer::handleGetHistory_(httpd_req_t* req, const JsonVariantCons
         return;
     }
 
-    const uint32_t since = request["since_unix"] | 0U;
+    const uint32_t since = TimeZone::utcToLocal(request["since_unix"] | 0U);
     uint32_t cursor = request["from"] | 0U;
     uint32_t limit = request["limit"] | defaultHistoryPageLimit;
     if (limit == 0 || limit > maxHistoryPageLimit) {
@@ -373,7 +374,7 @@ void NetworkApiServer::handleGetHistory_(httpd_req_t* req, const JsonVariantCons
 void NetworkApiServer::addHistoryRecord_(JsonArray records, const uint32_t cursor, const History::Record& record) {
     JsonObject entry = records.add<JsonObject>();
     entry["c"] = cursor;
-    entry["t"] = History::recordTimestamp(record);
+    entry["t"] = TimeZone::localToUtc(History::recordTimestamp(record));
 
     if (History::recordType(record) == History::RecordType::Sample) {
         const History::SampleRecord& sample = record.sample;
@@ -546,6 +547,8 @@ bool NetworkApiServer::tokenMatches_(const char* candidateHex) const {
 
 void NetworkApiServer::buildStatePayload_(JsonDocument& doc) const {
     doc["type"] = "state";
+    // Tells clients that timestamps are real UTC; firmware before this field shifted them by +3 h (local time).
+    doc["clock"]["epoch"] = "utc";
     addSettings_(doc["settings"].to<JsonObject>());
     addSensors_(doc["sensors"].to<JsonObject>());
     addActuators_(doc["actuators"].to<JsonObject>());
@@ -652,7 +655,7 @@ void NetworkApiServer::addErrors_(const JsonObject errors) const {
         JsonObject jsonEntry = entries.add<JsonObject>();
         jsonEntry["code"] = static_cast<uint8_t>(entry.code);
         jsonEntry["present"] = entry.present;
-        jsonEntry["last_seen_unix"] = entry.lastSeenAt;
+        jsonEntry["last_seen_unix"] = TimeZone::localToUtc(entry.lastSeenAt);
         jsonEntry["text"] = textBuffer;
     }
 }
@@ -666,6 +669,6 @@ void NetworkApiServer::addHistoryStats_(const JsonObject history) const {
     const HistoryStore::Stats stats = history_.stats();
     history["records"] = stats.records;
     history["capacity"] = stats.capacity;
-    history["oldest_unix"] = stats.oldestTimestamp;
+    history["oldest_unix"] = TimeZone::localToUtc(stats.oldestTimestamp);
     history["next"] = stats.nextCursor;
 }

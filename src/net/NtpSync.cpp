@@ -6,9 +6,10 @@
 
 #include "app/ClockModule.h"
 #include "app/ErrorLog.h"
+#include "app/TimeZone.h"
 
 namespace {
-constexpr long gmtOffsetSec = 3L * 3600L;
+constexpr long gmtOffsetSec = TimeZone::localUtcOffsetSeconds;
 constexpr int daylightOffsetSec = 0;
 constexpr const char* ntpServer1 = "pool.ntp.org";
 constexpr const char* ntpServer2 = "time.google.com";

@@ -292,6 +292,13 @@ Error timestamp semantics:
 
 ## Real-Time Clock (RTC)
 
+**Time zone rule.** Everything inside the firmware runs on *local* wall time (`NtpSync` seeds `TimeLib` with a fixed
+UTC+3 offset, `src/app/TimeZone.h`): `now()`, the RTC, the LCD, `ErrorLogState` and the flash history. The network API
+promises real UTC, so `NetworkApiServer` converts with `TimeZone::localToUtc()` / `utcToLocal()` at the boundary and
+announces it with `clock.epoch: "utc"` in `state`. Never convert inside the domain/UI code, and never put a new
+timestamp on the wire without going through those helpers. (Before this was introduced the API leaked local time as
+"Unix" time, 3 h ahead; the web frontend still tolerates that for old firmware, see `docs/network-api.md` §4.1.)
+
 `ClockModule` (`src/app/ClockModule.*`) is the only code that talks to the physical DS1302 module.
 `ClockModule::setDateTime(...)` is the single place that applies a new wall-clock time: it writes to the RTC **and**
 seeds `TimeLib` in the same call, so every caller (`TimeSetScreen::save_()`, `NtpSync`) updates both stores together
