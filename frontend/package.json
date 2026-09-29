@@ -7,25 +7,73 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "desktop:dev": "ELECTRON_DEV_URL=http://localhost:5173 electron .",
+    "desktop:run": "npm run build && electron .",
+    "desktop:pack": "npm run build && electron-builder"
   },
-  "dependencies": {
+  "devDependencies": {
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@fontsource/inter": "^5.3.0",
     "@mui/icons-material": "^9.4.0",
     "@mui/material": "^9.4.0",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
-    "recharts": "^3.10.1"
-  },
-  "devDependencies": {
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
+    "electron": "^44.4.5",
+    "electron-builder": "^26.15.3",
     "oxlint": "^1.81.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "recharts": "^3.10.1",
     "typescript": "~6.0.2",
     "vite": "^8.3.0"
-  }
+  },
+  "main": "electron/main.cjs",
+  "description": "TheMoonFarm desktop controller app",
+  "author": "TheMoonFarm",
+  "build": {
+    "appId": "farm.themoon.app",
+    "productName": "TheMoonFarm",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "target": [
+        "dmg"
+      ],
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "TheMoonFarm connects to your grow-box controller on the local network.",
+        "NSBonjourServices": [
+          "_wss._tcp"
+        ]
+      },
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility",
+      "maintainer": "TheMoonFarm"
+    },
+    "afterPack": "electron/afterPack.cjs"
+  },
+  "productName": "TheMoonFarm"
 }

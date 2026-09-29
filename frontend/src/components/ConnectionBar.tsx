@@ -39,7 +39,6 @@ const STATUS_META: Record<ConnectionStatus, { label: string; color: 'default' | 
 
 export function ConnectionBar({
   status,
-  lastError,
   mockScenarioId,
   onStartMock,
   controllers,
@@ -50,7 +49,6 @@ export function ConnectionBar({
   onRemoveController,
 }: {
   status: ConnectionStatus;
-  lastError: string | null;
   mockScenarioId: MockScenarioId | null;
   onStartMock: (id: MockScenarioId) => void;
   controllers: ControllerProfile[];
@@ -68,6 +66,7 @@ export function ConnectionBar({
   const [host, setHost] = useState('');
   const [port, setPort] = useState('443');
   const [token, setToken] = useState('');
+  const [certPem, setCertPem] = useState('');
 
   const meta = STATUS_META[status];
 
@@ -78,6 +77,7 @@ export function ConnectionBar({
     setHost('');
     setPort('443');
     setToken('');
+    setCertPem('');
     setDialogOpen(true);
   };
 
@@ -88,11 +88,12 @@ export function ConnectionBar({
     setHost(controller.host);
     setPort(String(controller.port));
     setToken(controller.token);
+    setCertPem(controller.certPem ?? '');
     setDialogOpen(true);
   };
 
   const submitDialog = () => {
-    const profile = { label: label || host, host, port: Number(port) || 443, token };
+    const profile = { label: label || host, host, port: Number(port) || 443, token, certPem: certPem.trim() || undefined };
     if (editingId) {
       onUpdateController(editingId, profile);
     } else {
@@ -172,12 +173,6 @@ export function ConnectionBar({
           <Chip size="small" variant="outlined" label={MOCK_SCENARIOS.find((s) => s.id === mockScenarioId)?.label} />
         )}
 
-        {lastError && status !== 'connected' && (
-          <Typography variant="caption" color="error">
-            {lastError}
-          </Typography>
-        )}
-
         {import.meta.env.DEV && (
           <>
             <Button
@@ -237,6 +232,34 @@ export function ConnectionBar({
               helperText="From secrets_token.hex, distributed out of band - never sent except over this TLS connection."
               fullWidth
             />
+            {window.moonfarm && (
+              <>
+                <TextField
+                  label="Controller certificate (PEM)"
+                  value={certPem}
+                  onChange={(event) => setCertPem(event.target.value)}
+                  multiline
+                  minRows={3}
+                  maxRows={6}
+                  placeholder="-----BEGIN CERTIFICATE-----"
+                  helperText="Contents of secrets_cert.pem. The app trusts exactly this certificate for this host."
+                  slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: 12 } } }}
+                  fullWidth
+                />
+                <Button component="label" size="small" sx={{ alignSelf: 'flex-start' }}>
+                  Load from file…
+                  <input
+                    hidden
+                    type="file"
+                    accept=".pem,.crt,.cer"
+                    onChange={(event) => {
+                      void event.target.files?.[0]?.text().then(setCertPem);
+                      event.target.value = '';
+                    }}
+                  />
+                </Button>
+              </>
+            )}
           </Stack>
         </DialogContent>
         <DialogActions>

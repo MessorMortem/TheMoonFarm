@@ -2,11 +2,10 @@ import { useEffect, useState } from 'react';
 import Box from '@mui/material/Box';
 import Container from '@mui/material/Container';
 import Typography from '@mui/material/Typography';
-import Stack from '@mui/material/Stack';
-import CircularProgress from '@mui/material/CircularProgress';
 import Tabs from '@mui/material/Tabs';
 import Tab from '@mui/material/Tab';
 import { ConnectionBar } from './components/ConnectionBar';
+import { ConnectionProblem } from './components/ConnectionProblem';
 import { SensorsCard } from './components/dashboard/SensorsCard';
 import { ActuatorsCard } from './components/dashboard/ActuatorsCard';
 import { SettingsCard } from './components/dashboard/SettingsCard';
@@ -22,6 +21,8 @@ function App() {
     status,
     state,
     lastError,
+    retry,
+    retryNow,
     mockScenarioId,
     connectLive,
     startMock,
@@ -33,25 +34,32 @@ function App() {
   const { controllers, activeController, addController, updateController, removeController, setActive } =
     useControllers();
   const [tab, setTab] = useState<ViewTab>('live');
+  // Desktop app only: why the controller's TLS certificate was refused (a WebSocket error alone says nothing).
+  const [certProblem, setCertProblem] = useState<CertRejection | null>(null);
+  useEffect(() => {
+    if (status === 'connected') setCertProblem(null);
+  }, [status]);
+  useEffect(() => window.moonfarm?.onCertRejected(setCertProblem), []);
 
   useEffect(() => {
     // A saved/selected controller always wins, in dev or prod - only fall back to mock data (dev only,
     // so there's something to look at without hardware nearby) when nothing real is configured yet.
     if (activeController) {
-      connectLive(activeController);
+      // In the desktop app the certificate pin has to be registered before the socket is opened.
+      const pin = window.moonfarm?.setPinnedCert(activeController.host, activeController.certPem ?? '') ?? Promise.resolve();
+      void pin.then(() => connectLive(activeController));
     } else if (import.meta.env.DEV) {
       startMock('live-capture');
     } else {
       disconnect();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeController?.id, activeController?.host, activeController?.port, activeController?.token]);
+  }, [activeController?.id, activeController?.host, activeController?.port, activeController?.token, activeController?.certPem]);
 
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }}>
       <ConnectionBar
         status={status}
-        lastError={lastError}
         mockScenarioId={mockScenarioId}
         onStartMock={startMock}
         controllers={controllers}
@@ -64,19 +72,20 @@ function App() {
 
       <Container maxWidth="lg" sx={{ py: 4 }}>
         {!state ? (
-          <Stack spacing={2} sx={{ alignItems: 'center', justifyContent: 'center', py: 10 }}>
-            {status === 'connecting' ? (
-              <>
-                <CircularProgress size={28} />
-                <Typography color="text.secondary">Connecting to device…</Typography>
-              </>
-            ) : (
-              <Typography color="text.secondary">
-                Not connected. Use the controller menu above to add or select a device
-                {import.meta.env.DEV ? ', or pick a "Mock data" scenario.' : '.'}
-              </Typography>
-            )}
-          </Stack>
+          activeController && !(import.meta.env.DEV && status === 'mock') ? (
+            <ConnectionProblem
+              status={status}
+              lastError={lastError}
+              cert={certProblem}
+              retry={retry}
+              onRetry={retryNow}
+            />
+          ) : (
+            <Typography color="text.secondary" sx={{ textAlign: 'center', py: 10 }}>
+              Not connected. Use the controller menu above to add or select a device
+              {import.meta.env.DEV ? ', or pick a "Mock data" scenario.' : '.'}
+            </Typography>
+          )
         ) : (
           <>
             <Tabs value={tab} onChange={(_event, value: ViewTab) => setTab(value)} sx={{ mb: 3 }}>

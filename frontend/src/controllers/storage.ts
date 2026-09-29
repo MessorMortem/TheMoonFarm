@@ -4,6 +4,9 @@ export interface ControllerProfile {
   host: string;
   port: number;
   token: string;
+  // PEM of the controller's self-signed certificate (secrets_cert.pem). Only used by the desktop app, which pins
+  // it; a browser can't take a per-host certificate and ignores it.
+  certPem?: string;
 }
 
 const CONTROLLERS_KEY = 'moonfarm.controllers';

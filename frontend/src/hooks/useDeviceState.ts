@@ -29,13 +29,23 @@ export interface DeviceCredentials {
 }
 
 const LIVE_CAPTURE_INTERVAL_MS = 1000;
-const RECONNECT_DELAY_MS = 3000;
+// Backoff between automatic reconnect attempts (seconds), last value repeats. The controller needs several seconds
+// per TLS handshake, so hammering it every 3 s just keeps its few session slots busy.
+const RECONNECT_DELAYS_S = [3, 5, 10, 15];
+
+// Shown by the connection panel: which automatic attempt is pending and when it fires.
+export interface RetryInfo {
+  attempt: number;
+  at: number;
+}
 
 export function useDeviceState() {
   const [status, setStatus] = useState<ConnectionStatus>('idle');
   const [state, setState] = useState<StateMessage | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
   const [mockScenarioId, setMockScenarioId] = useState<MockScenarioId | null>(null);
+  const [retry, setRetry] = useState<RetryInfo | null>(null);
+  const attemptRef = useRef(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const mockTimerRef = useRef<number | null>(null);
@@ -66,11 +76,12 @@ export function useDeviceState() {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
+    setRetry(null);
   }, []);
 
   // connectLive is declared further down (it's what a scheduled reconnect calls) - referenced through a
   // ref so this callback's own identity doesn't need to depend on the not-yet-declared function.
-  const connectLiveRef = useRef<(credentials: DeviceCredentials) => void>(() => {});
+  const connectLiveRef = useRef<(credentials: DeviceCredentials, isRetry?: boolean) => void>(() => {});
 
   const disconnect = useCallback(() => {
     lastCredentialsRef.current = null;
@@ -109,10 +120,12 @@ export function useDeviceState() {
   );
 
   const connectLive = useCallback(
-    (credentials: DeviceCredentials) => {
+    (credentials: DeviceCredentials, isRetry = false) => {
       stopReconnectTimer();
       stopMock();
       wsRef.current?.close();
+      // A fresh connect (new/edited controller) starts the backoff over; a retry keeps counting.
+      if (!isRetry) attemptRef.current = 0;
       lastCredentialsRef.current = credentials;
       wasAuthFailedRef.current = false;
       setMockScenarioId(null);
@@ -138,6 +151,7 @@ export function useDeviceState() {
 
         switch (msg.type) {
           case 'state':
+            attemptRef.current = 0;
             setState(msg);
             setStatus('connected');
             break;
@@ -178,9 +192,13 @@ export function useDeviceState() {
         // and a deliberate disconnect() already cleared lastCredentialsRef, so neither reschedules here.
         if (!wasAuthFailedRef.current && lastCredentialsRef.current) {
           const credentialsToRetry = lastCredentialsRef.current;
+          const attempt = attemptRef.current + 1;
+          attemptRef.current = attempt;
+          const delayMs = RECONNECT_DELAYS_S[Math.min(attempt - 1, RECONNECT_DELAYS_S.length - 1)] * 1000;
+          setRetry({ attempt, at: Date.now() + delayMs });
           reconnectTimerRef.current = window.setTimeout(() => {
-            connectLiveRef.current(credentialsToRetry);
-          }, RECONNECT_DELAY_MS);
+            connectLiveRef.current(credentialsToRetry, true);
+          }, delayMs);
         }
       };
     },
@@ -189,6 +207,10 @@ export function useDeviceState() {
   useEffect(() => {
     connectLiveRef.current = connectLive;
   }, [connectLive]);
+
+  const retryNow = useCallback(() => {
+    if (lastCredentialsRef.current) connectLiveRef.current(lastCredentialsRef.current, true);
+  }, []);
 
   const sendWriteSetting = useCallback((key: WritableSettingKey, value: SettingValue) => {
     return new Promise<WriteSettingResult>((resolve) => {
@@ -254,6 +276,8 @@ export function useDeviceState() {
     status,
     state,
     lastError,
+    retry,
+    retryNow,
     mockScenarioId,
     connectLive,
     startMock,
