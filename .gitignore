@@ -8,3 +8,4 @@ __pycache__/
 /secrets_token.hex
 /secrets_cert.pem
 /secrets_key.pem
+/releases/
