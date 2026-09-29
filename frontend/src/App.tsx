@@ -1,20 +1,22 @@
 import { useEffect, useState } from 'react';
 import Box from '@mui/material/Box';
+import Stack from '@mui/material/Stack';
 import Container from '@mui/material/Container';
 import Typography from '@mui/material/Typography';
 import Tabs from '@mui/material/Tabs';
 import Tab from '@mui/material/Tab';
 import { ConnectionBar } from './components/ConnectionBar';
 import { ConnectionProblem } from './components/ConnectionProblem';
-import { SensorsCard } from './components/dashboard/SensorsCard';
-import { ActuatorsCard } from './components/dashboard/ActuatorsCard';
+import { ClimateHero } from './components/dashboard/ClimateHero';
+import { OutputsSection } from './components/dashboard/OutputsSection';
 import { SettingsCard } from './components/dashboard/SettingsCard';
 import { ErrorsCard } from './components/dashboard/ErrorsCard';
 import { HistoryPanel } from './components/history/HistoryPanel';
 import { useDeviceState } from './hooks/useDeviceState';
+import type { SettingValue, WritableSettingKey } from './api/types';
 import { useControllers } from './hooks/useControllers';
 
-type ViewTab = 'live' | 'history';
+type ViewTab = 'live' | 'history' | 'settings';
 
 function App() {
   const {
@@ -56,6 +58,10 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeController?.id, activeController?.host, activeController?.port, activeController?.token, activeController?.certPem]);
 
+  const activeErrors = state ? state.errors.entries.filter((entry) => entry.present).length : 0;
+  const writeSetting = async (key: WritableSettingKey, value: SettingValue) => (await sendWriteSetting(key, value)).ok;
+  const clearErrors = async (action: 'all' | 'present' | 'code', code?: number) => (await sendClearErrors(action, code)).ok;
+
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }}>
       <ConnectionBar
@@ -91,29 +97,22 @@ function App() {
             <Tabs value={tab} onChange={(_event, value: ViewTab) => setTab(value)} sx={{ mb: 3 }}>
               <Tab value="live" label="Live" />
               <Tab value="history" label="History" />
+              <Tab value="settings" label="Settings" />
             </Tabs>
 
-            {tab === 'live' ? (
-              <Box
-                sx={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-                  gap: 3,
-                }}
-              >
-                <SensorsCard intake={state.sensors.intake} plant={state.sensors.plant} soil={state.sensors.soil} />
-                <ActuatorsCard actuators={state.actuators} />
-                <SettingsCard
-                  settings={state.settings}
-                  onWrite={async (key, value) => (await sendWriteSetting(key, value)).ok}
-                />
-                <ErrorsCard
-                  errors={state.errors}
-                  onClear={async (action, code) => (await sendClearErrors(action, code)).ok}
-                />
-              </Box>
-            ) : (
-              <HistoryPanel sendGetHistory={sendGetHistory} historySummary={state.history} />
+            {tab === 'live' && (
+              <Stack spacing={3}>
+                {activeErrors > 0 && <ErrorsCard errors={state.errors} onClear={clearErrors} />}
+                <ClimateHero plant={state.sensors.plant} intake={state.sensors.intake} settings={state.settings} />
+                <OutputsSection actuators={state.actuators} settings={state.settings} soil={state.sensors.soil} />
+                {activeErrors === 0 && state.errors.entries.length > 0 && (
+                  <ErrorsCard errors={state.errors} onClear={clearErrors} />
+                )}
+              </Stack>
+            )}
+            {tab === 'settings' && <SettingsCard settings={state.settings} onWrite={writeSetting} />}
+            {tab === 'history' && (
+              <HistoryPanel key={state.clock?.epoch ?? 'legacy'} sendGetHistory={sendGetHistory} historySummary={state.history} />
             )}
           </>
         )}

@@ -87,6 +87,8 @@ export type HistorySummary =
 
 export interface StateMessage {
   type: 'state';
+  // Absent on firmware older than the UTC fix (timestamps were local time, UTC+3) - see utils/deviceTime.ts.
+  clock?: { epoch: 'utc' };
   settings: Settings;
   sensors: Sensors;
   actuators: Actuators;

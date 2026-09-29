@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { msToDeviceSeconds } from '../utils/deviceTime';
 import type { GetHistoryRequest, HistoryReply, HistoryRecord, HistorySummary } from '../api/types';
 
-const WINDOW_HOURS = 24;
 const PAGE_LIMIT = 64;
 const PAGE_GUARD = 200; // hard stop against a misbehaving `more`/`next` pair looping forever
 
@@ -11,7 +11,12 @@ function dedupSort(records: HistoryRecord[]): HistoryRecord[] {
   return Array.from(byCursor.values()).sort((a, b) => a.t - b.t || a.c - b.c);
 }
 
-export function useHistory(sendGetHistory: (request: GetHistoryRequest) => Promise<HistoryReply>, historySummary: HistorySummary | undefined) {
+// `hours` is how far back to load; raising it later reloads with the wider window (lowering it keeps what is loaded).
+export function useHistory(
+  sendGetHistory: (request: GetHistoryRequest) => Promise<HistoryReply>,
+  historySummary: HistorySummary | undefined,
+  hours: number,
+) {
   const [records, setRecords] = useState<HistoryRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -19,13 +24,16 @@ export function useHistory(sendGetHistory: (request: GetHistoryRequest) => Promi
   const lastLoadedNextRef = useRef<number | null>(null);
   const loadingRef = useRef(false);
 
-  const loadAll = useCallback(async () => {
+  const loadedHoursRef = useRef(0);
+
+  const loadAll = useCallback(async (windowHours: number) => {
     if (loadingRef.current) return;
+    loadedHoursRef.current = windowHours;
     loadingRef.current = true;
     setLoading(true);
     setError(null);
 
-    const sinceUnix = Math.floor(Date.now() / 1000) - WINDOW_HOURS * 3600;
+    const sinceUnix = msToDeviceSeconds(Date.now()) - windowHours * 3600;
     let all: HistoryRecord[] = [];
     let request: GetHistoryRequest = { since_unix: sinceUnix, limit: PAGE_LIMIT };
     let more = true;
@@ -51,11 +59,11 @@ export function useHistory(sendGetHistory: (request: GetHistoryRequest) => Promi
   }, [sendGetHistory]);
 
   useEffect(() => {
-    void loadAll();
-    // Deliberately not re-running on every sendGetHistory identity change once mounted - reload() is
-    // exposed for an explicit refresh instead, so switching mock scenarios etc. doesn't spam refetches.
+    if (hours > loadedHoursRef.current) void loadAll(hours);
+    // Deliberately keyed on `hours` only - reload() is exposed for an explicit refresh instead, so switching mock
+    // scenarios etc. doesn't spam refetches.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [hours]);
 
   // Live tail: once the initial load has finished, watch the summary's cursor from the periodic `state`
   // broadcast and pull in only what's new instead of re-downloading everything (docs/network-api.md §5.4).
@@ -98,5 +106,7 @@ export function useHistory(sendGetHistory: (request: GetHistoryRequest) => Promi
     };
   }, [summaryReady, summaryNext, sendGetHistory]);
 
-  return { records, loading, error, reload: loadAll };
+  const reload = useCallback(() => loadAll(Math.max(hours, loadedHoursRef.current)), [loadAll, hours]);
+
+  return { records, loading, error, reload };
 }

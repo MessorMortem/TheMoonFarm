@@ -1,7 +1,17 @@
 import { HistoryFlag, type HistoryEventRecord, type HistoryRecord, type HistorySampleRecord } from '../api/types';
 import { resetReasonText } from './resetReason';
+import { deviceSecondsToMs } from '../utils/deviceTime';
 
 const soilAdcMax = 4095;
+
+// The firmware's own plausibility bounds for a DHT reading (FarmController diagnostics): a value outside them is a
+// sensor glitch, not weather, so it is dropped from the chart instead of wrecking the axis scale.
+const tempMinC = -10;
+const tempMaxC = 60;
+
+function plausible(value: number, min: number, max: number): number | null {
+  return value >= min && value <= max ? value : null;
+}
 
 function soilPercentFromRaw(raw: number): number {
   const pct = 100 - (raw / soilAdcMax) * 100;
@@ -54,11 +64,11 @@ export function buildSamplePoints(records: HistoryRecord[]): ChartSamplePoint[] 
     const soilValid = (f & HistoryFlag.SoilValid) !== 0;
 
     points.push({
-      t: record.t * 1000,
-      intakeTemp: intakeValid ? record.it / 10 : null,
-      intakeHumidity: intakeValid ? record.ih / 10 : null,
-      plantTemp: plantValid ? record.pt / 10 : null,
-      plantHumidity: plantValid ? record.ph / 10 : null,
+      t: deviceSecondsToMs(record.t),
+      intakeTemp: intakeValid ? plausible(record.it / 10, tempMinC, tempMaxC) : null,
+      intakeHumidity: intakeValid ? plausible(record.ih / 10, 0, 100) : null,
+      plantTemp: plantValid ? plausible(record.pt / 10, tempMinC, tempMaxC) : null,
+      plantHumidity: plantValid ? plausible(record.ph / 10, 0, 100) : null,
       soilPct: soilValid ? soilPercentFromRaw(record.sr) : null,
       intakeDuty: record.id,
       exhaustDuty: record.ed,
@@ -97,9 +107,9 @@ export function buildConfigEpochs(records: HistoryRecord[], windowEndMs: number)
   for (let i = 0; i < configEvents.length; i++) {
     const event = configEvents[i];
     const [tempCtrl, tempMin, tempMax, humCtrl, humMin, humMax, fanLayout] = event.cfg!;
-    const end = i + 1 < configEvents.length ? configEvents[i + 1].t * 1000 : windowEndMs;
+    const end = i + 1 < configEvents.length ? deviceSecondsToMs(configEvents[i + 1].t) : windowEndMs;
     epochs.push({
-      start: event.t * 1000,
+      start: deviceSecondsToMs(event.t),
       end,
       tempCtrl: tempCtrl !== 0,
       tempMinC: tempMin,
@@ -140,7 +150,7 @@ export function buildRangeWindows(
   for (const event of events) {
     if (event.a === 0) {
       if (open) {
-        windows.push({ start: open.start, end: event.t * 1000, direction: open.direction, peakValue: open.peakValue });
+        windows.push({ start: open.start, end: deviceSecondsToMs(event.t), direction: open.direction, peakValue: open.peakValue });
         open = null;
       }
       continue;
@@ -150,9 +160,9 @@ export function buildRangeWindows(
     if (open) {
       // Direction flipped without an intervening "back in range" - close the previous window here and
       // open a new one; shouldn't normally happen, but keeps the window list well-formed if it does.
-      windows.push({ start: open.start, end: event.t * 1000, direction: open.direction, peakValue: open.peakValue });
+      windows.push({ start: open.start, end: deviceSecondsToMs(event.t), direction: open.direction, peakValue: open.peakValue });
     }
-    open = { start: event.t * 1000, direction, peakValue: event.v !== undefined ? event.v / 10 : null };
+    open = { start: deviceSecondsToMs(event.t), direction, peakValue: event.v !== undefined ? event.v / 10 : null };
   }
 
   if (open) {
@@ -188,53 +198,17 @@ export function buildOfflineGaps(records: HistoryRecord[]): OfflineGap[] {
   for (let i = 1; i < records.length; i++) {
     const prev = records[i - 1];
     const curr = records[i];
-    const gapMs = (curr.t - prev.t) * 1000;
+    const gapMs = (curr.t - prev.t) * 1000; // a difference, unaffected by the device offset
     if (gapMs <= OFFLINE_GAP_THRESHOLD_MS) continue;
 
     const isBootBoundary = isEvent(curr) && curr.e === 'boot';
     gaps.push({
-      start: prev.t * 1000,
-      end: curr.t * 1000,
+      start: deviceSecondsToMs(prev.t),
+      end: deviceSecondsToMs(curr.t),
       resetReason: isBootBoundary ? resetReasonText(curr.a ?? -1) : null,
       activeErrorMask: isBootBoundary ? (curr.m ?? 0) : null,
     });
   }
 
   return gaps;
-}
-
-export interface EventMarker {
-  t: number; // ms
-  label: string;
-  kind: 'boot' | 'watering' | 'error_raised' | 'error_cleared';
-}
-
-export function buildEventMarkers(records: HistoryRecord[]): EventMarker[] {
-  const markers: EventMarker[] = [];
-
-  for (const record of records) {
-    if (!isEvent(record)) continue;
-    switch (record.e) {
-      case 'boot':
-        markers.push({ t: record.t * 1000, label: `Boot (${resetReasonText(record.a ?? -1)})`, kind: 'boot' });
-        break;
-      case 'watering_started':
-        markers.push({
-          t: record.t * 1000,
-          label: record.a === 2 ? 'Watering (soil-dry)' : 'Watering (schedule)',
-          kind: 'watering',
-        });
-        break;
-      case 'error_raised':
-        markers.push({ t: record.t * 1000, label: `Error ${record.a} raised`, kind: 'error_raised' });
-        break;
-      case 'error_cleared':
-        markers.push({ t: record.t * 1000, label: `Error ${record.a} cleared`, kind: 'error_cleared' });
-        break;
-      default:
-        break;
-    }
-  }
-
-  return markers;
 }

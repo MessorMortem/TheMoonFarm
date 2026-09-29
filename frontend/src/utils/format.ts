@@ -1,3 +1,5 @@
+import { deviceSecondsToMs } from './deviceTime';
+
 export function formatMinutesOfDay(totalMinutes: number): string {
   const hours = Math.floor(totalMinutes / 60) % 24;
   const minutes = totalMinutes % 60;
@@ -12,8 +14,9 @@ export function formatTemperature(celsius: number): string {
   return `${celsius.toFixed(1)}°C`;
 }
 
-export function formatUnixSeconds(unixSeconds: number): string {
-  return new Date(unixSeconds * 1000).toLocaleString();
+// Takes *device* seconds (see deviceTime.ts), as delivered by the API.
+export function formatUnixSeconds(deviceSeconds: number): string {
+  return new Date(deviceSecondsToMs(deviceSeconds)).toLocaleString();
 }
 
 export function formatDuration(seconds: number): string {

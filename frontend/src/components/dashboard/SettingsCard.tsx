@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import Box from '@mui/material/Box';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
 import Typography from '@mui/material/Typography';
@@ -175,6 +176,24 @@ function DutySlider({
   );
 }
 
+function Group({ title, children }: { title: string; children: React.ReactNode }) {
+  // Cards flow into CSS columns (no dead space under a short card); breakInside keeps each card whole.
+  return (
+    <Card sx={{ breakInside: 'avoid', mb: 3, display: 'block' }}>
+      <CardContent>
+        <Typography variant="overline" color="text.secondary">
+          {title}
+        </Typography>
+        <Stack spacing={2.5} sx={{ mt: 1.5 }}>
+          {children}
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+// The whole settings page: independent cards in a responsive grid, one per concern, so the page reads as a set of
+// small forms instead of one long column. Every control writes on its own (see the field components above).
 export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrite: WriteSetting }) {
   const [failed, setFailed] = useState<string | null>(null);
 
@@ -186,13 +205,10 @@ export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrit
   };
 
   return (
-    <Card>
-      <CardContent>
-        <Typography variant="overline" color="text.secondary">
-          Settings
-        </Typography>
-        <Stack spacing={2.5} sx={{ mt: 1.5 }}>
-          <Section title="Light schedule">
+    <>
+      <Box sx={{ columnCount: { xs: 1, md: 2 }, columnGap: 3 }}>
+        <Group title="Light">
+          <Section title="Schedule">
             <Stack direction="row" spacing={1.5}>
               <TimeField label="On" value={settings.light.start_min} settingKey="light.start_min" onWrite={write} />
               <TimeField label="Off" value={settings.light.end_min} settingKey="light.end_min" onWrite={write} />
@@ -201,19 +217,11 @@ export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrit
               Same on and off time means no schedule (lamp stays off). Off earlier than on wraps past midnight.
             </Typography>
           </Section>
-          <Divider />
+        </Group>
 
-          <Section title="Humidity target">
-            <ToggleRow label="Humidity control" checked={settings.humidity.ctrl} settingKey="humidity.ctrl" onWrite={write} />
-            <Stack direction="row" spacing={1.5}>
-              <NumberField label="Min" unit="%" value={settings.humidity.min} min={0} max={100} settingKey="humidity.min" onWrite={write} />
-              <NumberField label="Max" unit="%" value={settings.humidity.max} min={0} max={100} settingKey="humidity.max" onWrite={write} />
-            </Stack>
-          </Section>
-          <Divider />
-
-          <Section title="Temperature target">
-            <ToggleRow label="Temperature control" checked={settings.temperature.ctrl} settingKey="temperature.ctrl" onWrite={write} />
+        <Group title="Climate">
+          <Section title="Temperature">
+            <ToggleRow label="Automatic temperature control" checked={settings.temperature.ctrl} settingKey="temperature.ctrl" onWrite={write} />
             <Stack direction="row" spacing={1.5}>
               <NumberField label="Min" unit="°C" value={settings.temperature.min_c} min={0} max={99} settingKey="temperature.min_c" onWrite={write} />
               <NumberField label="Max" unit="°C" value={settings.temperature.max_c} min={0} max={99} settingKey="temperature.max_c" onWrite={write} />
@@ -223,8 +231,17 @@ export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrit
             </Typography>
           </Section>
           <Divider />
+          <Section title="Humidity">
+            <ToggleRow label="Automatic humidity control" checked={settings.humidity.ctrl} settingKey="humidity.ctrl" onWrite={write} />
+            <Stack direction="row" spacing={1.5}>
+              <NumberField label="Min" unit="%" value={settings.humidity.min} min={0} max={100} settingKey="humidity.min" onWrite={write} />
+              <NumberField label="Max" unit="%" value={settings.humidity.max} min={0} max={100} settingKey="humidity.max" onWrite={write} />
+            </Stack>
+          </Section>
+        </Group>
 
-          <Section title="Watering">
+        <Group title="Watering">
+          <Section title="Schedule">
             <ToggleRow label="Scheduled watering" checked={settings.watering.enabled} settingKey="watering.enabled" onWrite={write} />
             <Stack direction="row" spacing={1.5}>
               <NumberField label="Interval" unit="min" value={settings.watering.interval_min} min={0} max={14399} settingKey="watering.interval_min" onWrite={write} />
@@ -232,21 +249,20 @@ export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrit
             </Stack>
           </Section>
           <Divider />
-
-          <Section title="Soil moisture">
+          <Section title="Soil moisture trigger">
             <Stack direction="row" spacing={1.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
               <NumberField label="Poll every" unit="s" value={settings.soil.interval_s} min={0} max={65535} settingKey="soil.interval_s" onWrite={write} helper="0 = sensor off" />
               <NumberField label="Dry threshold" value={settings.soil.threshold_raw} min={0} max={4095} settingKey="soil.threshold_raw" onWrite={write} helper="Raw ADC, higher = drier" />
               <NumberField label="Dry delay" unit="s" value={settings.soil.delay_s} min={0} max={65535} settingKey="soil.delay_s" onWrite={write} helper="Dry this long → water" />
             </Stack>
           </Section>
-          <Divider />
+        </Group>
 
-          <Section title="Manual fan duty">
+        <Group title="Fans">
+          <Section title="Manual duty">
             <DutySlider label="Intake" value={settings.manual_fan.intake_duty} settingKey="manual_fan.intake_duty" onWrite={write} />
             <DutySlider label="Exhaust" value={settings.manual_fan.exhaust_duty} settingKey="manual_fan.exhaust_duty" onWrite={write} />
           </Section>
-
           {settings.fan && (
             <>
               <Divider />
@@ -269,13 +285,13 @@ export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrit
               </Section>
             </>
           )}
-        </Stack>
-      </CardContent>
+        </Group>
+      </Box>
       <Snackbar open={failed !== null} autoHideDuration={4000} onClose={() => setFailed(null)}>
         <Alert severity="error" onClose={() => setFailed(null)}>
           {failed}
         </Alert>
       </Snackbar>
-    </Card>
+    </>
   );
 }

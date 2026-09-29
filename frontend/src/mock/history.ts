@@ -2,14 +2,17 @@
 // (docs/mock-data/history-sample.json, see its README) instead of a real device - same from/since_unix/
 // limit/more paging contract, so useHistory's loading loop doesn't need a mock-specific code path.
 import type { GetHistoryRequest, HistoryReply, HistoryRecord } from '../api/types';
+import { msToDeviceSeconds } from '../utils/deviceTime';
 import historySampleRaw from '../../../docs/mock-data/history-sample.json?raw';
 
 interface RawHistorySample {
   records: HistoryRecord[];
 }
 
+// The fixture stores true UTC; mock `state` messages carry no `clock` field, so they behave like the legacy firmware
+// and this shifts the records the way that firmware did - keeps the client-side compat path exercised.
 const ALL_RECORDS: HistoryRecord[] = (JSON.parse(historySampleRaw) as RawHistorySample).records
-  .slice()
+  .map((r) => ({ ...r, t: msToDeviceSeconds(r.t * 1000) }))
   .sort((a, b) => (a.t - b.t) || (a.c - b.c));
 
 const DEFAULT_LIMIT = 40;

@@ -11,6 +11,7 @@ import type {
 } from '../api/types';
 import { getStaticScenario, LIVE_CAPTURE_FRAMES, type MockScenarioId } from '../mock/scenarios';
 import { queryMockHistory } from '../mock/history';
+import { setClockEpoch } from '../utils/deviceTime';
 import { applySettingLocally, clearErrorsLocally } from '../mock/applyLocal';
 
 export type ConnectionStatus =
@@ -102,6 +103,7 @@ export function useDeviceState() {
       wsRef.current?.close();
       wsRef.current = null;
       setLastError(null);
+      setClockEpoch('legacy-local'); // mock messages carry no `clock` field
       setMockScenarioId(scenarioId);
       setStatus('mock');
 
@@ -152,6 +154,7 @@ export function useDeviceState() {
         switch (msg.type) {
           case 'state':
             attemptRef.current = 0;
+            setClockEpoch(msg.clock?.epoch === 'utc' ? 'utc' : 'legacy-local');
             setState(msg);
             setStatus('connected');
             break;
