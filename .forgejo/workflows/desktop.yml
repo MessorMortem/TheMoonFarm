@@ -40,8 +40,15 @@ jobs:
       - name: Build web app
         run: npm run build
 
+      # build.publish in package.json holds a placeholder URL; set the repository variable UPDATE_URL to the real
+      # update feed (see README, "Auto-update") and it replaces it here. Files are only generated, never uploaded.
       - name: Package Windows and Linux
-        run: npx electron-builder --linux --win --x64 --publish never
+        env:
+          UPDATE_URL: ${{ vars.UPDATE_URL }}
+        run: |
+          extra=""
+          [ -n "$UPDATE_URL" ] && extra="-c.publish.url=$UPDATE_URL"
+          npx electron-builder --linux --win --x64 --publish never $extra
 
       - name: List results
         run: ls -lh release
@@ -53,6 +60,7 @@ jobs:
           path: |
             frontend/release/*.exe
             frontend/release/*.AppImage
+            frontend/release/latest*.yml
           retention-days: 30
 
       # Optional: needs a repository secret RELEASE_TOKEN (Forgejo access token with write:repository).

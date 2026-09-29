@@ -71,7 +71,13 @@
       ],
       "category": "Utility"
     },
-    "afterPack": "electron/afterPack.cjs"
+    "afterPack": "electron/afterPack.cjs",
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://updates.invalid/themoonfarm"
+      }
+    ]
   },
   "productName": "TheMoonFarm",
   "repository": {
