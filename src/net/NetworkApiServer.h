@@ -6,6 +6,7 @@
 #include <esp_https_server.h>
 
 #include "app/AppState.h"
+#include "app/HistoryStore.h"
 
 // The real control/telemetry protocol over WSS (/ws): JSON messages, full parity with what the
 // removed serial protocol used to offer (see docs/network-api.md). Real TLS (esp_https_server, not
@@ -16,7 +17,7 @@
 // then periodic broadcasts, same as before.
 class NetworkApiServer {
 public:
-    explicit NetworkApiServer(FarmState& farmState);
+    NetworkApiServer(FarmState& farmState, HistoryStore& historyStore);
 
     // hostname (e.g. "MoonController-F53A68", no ".local" suffix - see WifiProvisioning::deviceName())
     // is advertised via mDNS once the server starts, so trusted clients can reach it as
@@ -49,12 +50,15 @@ private:
     void handleMessage_(httpd_req_t* req, ClientSession& session, JsonVariantConst request);
     void handleWriteSetting_(httpd_req_t* req, JsonVariantConst request);
     void handleClearErrors_(httpd_req_t* req, JsonVariantConst request);
+    void handleGetHistory_(httpd_req_t* req, JsonVariantConst request);
 
     void buildStatePayload_(JsonDocument& doc) const;
     void addSettings_(JsonObject settings) const;
     void addSensors_(JsonObject sensors) const;
     void addActuators_(JsonObject actuators) const;
     void addErrors_(JsonObject errors) const;
+    void addHistoryStats_(JsonObject history) const;
+    static void addHistoryRecord_(JsonArray records, uint32_t cursor, const History::Record& record);
 
     void sendState_(httpd_req_t* req);
     void broadcastState_();
@@ -68,6 +72,7 @@ private:
     bool tokenMatches_(const char* candidateHex) const;
 
     FarmState& farm_;
+    HistoryStore& history_;
     httpd_handle_t server_ = nullptr;
     unsigned long lastBroadcastAt_ = 0;
     uint8_t authToken_[authTokenSize] = {0};

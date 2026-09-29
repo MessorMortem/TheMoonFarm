@@ -28,6 +28,9 @@
     "manual_fan": {
       "intake_duty": 30,
       "exhaust_duty": 30
+    },
+    "fan": {
+      "climate_fans": "both"
     }
   },
   "sensors": {
@@ -43,7 +46,9 @@
       "temp_c": 0.0,
       "humidity_pct": 0.0,
       "last_read_ms": 900041,
-      "last_ok_ms": 118500
+      "last_ok_ms": 118500,
+      "temp_range": 1,
+      "humidity_range": -1
     },
     "soil": {
       "valid": true,
@@ -83,19 +88,93 @@
     }
   },
   "errors": {
-    "count": 11,
+    "count": 13,
     "entries": [
-      { "code": 1, "present": true, "last_seen_unix": 1790115583, "text": "INTAKE DHT SENSOR COMMUNICATION FAILURE" },
-      { "code": 2, "present": true, "last_seen_unix": 1790115583, "text": "PLANT DHT SENSOR COMMUNICATION FAILURE" },
-      { "code": 3, "present": true, "last_seen_unix": 1790115600, "text": "INTAKE AIRFLOW DHT PLAUSIBILITY FAILURE" },
-      { "code": 4, "present": true, "last_seen_unix": 1790115610, "text": "PLANT DHT PLAUSIBILITY FAILURE" },
-      { "code": 5, "present": true, "last_seen_unix": 1790115700, "text": "HUMIDIFIER PERFORMANCE INSUFFICIENT" },
-      { "code": 6, "present": true, "last_seen_unix": 1790116000, "text": "TEMPERATURE BELOW TARGET FOR EXTENDED PERIOD" },
-      { "code": 7, "present": true, "last_seen_unix": 1790116100, "text": "TEMPERATURE ABOVE TARGET FOR EXTENDED PERIOD" },
-      { "code": 8, "present": true, "last_seen_unix": 1790116200, "text": "INTAKE FAN FAILURE - NO RPM FEEDBACK" },
-      { "code": 9, "present": true, "last_seen_unix": 1790116210, "text": "EXHAUST FAN FAILURE - NO RPM FEEDBACK" },
-      { "code": 10, "present": true, "last_seen_unix": 1790116300, "text": "NETWORK TIME SYNC FAILED" },
-      { "code": 11, "present": true, "last_seen_unix": 1790116400, "text": "WATERING PUMP ON TOO LONG - CHECK FOR LEAK" }
+      {
+        "code": 1,
+        "present": true,
+        "last_seen_unix": 1790115583,
+        "text": "INTAKE DHT SENSOR COMMUNICATION FAILURE"
+      },
+      {
+        "code": 2,
+        "present": true,
+        "last_seen_unix": 1790115583,
+        "text": "PLANT DHT SENSOR COMMUNICATION FAILURE"
+      },
+      {
+        "code": 3,
+        "present": true,
+        "last_seen_unix": 1790115600,
+        "text": "INTAKE AIRFLOW DHT PLAUSIBILITY FAILURE"
+      },
+      {
+        "code": 4,
+        "present": true,
+        "last_seen_unix": 1790115610,
+        "text": "PLANT DHT PLAUSIBILITY FAILURE"
+      },
+      {
+        "code": 5,
+        "present": true,
+        "last_seen_unix": 1790115700,
+        "text": "HUMIDIFIER PERFORMANCE INSUFFICIENT"
+      },
+      {
+        "code": 6,
+        "present": true,
+        "last_seen_unix": 1790116000,
+        "text": "TEMPERATURE BELOW TARGET FOR EXTENDED PERIOD"
+      },
+      {
+        "code": 7,
+        "present": true,
+        "last_seen_unix": 1790116100,
+        "text": "TEMPERATURE ABOVE TARGET FOR EXTENDED PERIOD"
+      },
+      {
+        "code": 8,
+        "present": true,
+        "last_seen_unix": 1790116200,
+        "text": "INTAKE FAN FAILURE - NO RPM FEEDBACK"
+      },
+      {
+        "code": 9,
+        "present": true,
+        "last_seen_unix": 1790116210,
+        "text": "EXHAUST FAN FAILURE - NO RPM FEEDBACK"
+      },
+      {
+        "code": 10,
+        "present": true,
+        "last_seen_unix": 1790116300,
+        "text": "NETWORK TIME SYNC FAILED"
+      },
+      {
+        "code": 11,
+        "present": true,
+        "last_seen_unix": 1790116400,
+        "text": "WATERING PUMP ON TOO LONG - CHECK FOR LEAK"
+      },
+      {
+        "code": 12,
+        "present": true,
+        "last_seen_unix": 1758990012,
+        "text": "HUMIDITY BELOW TARGET FOR EXTENDED PERIOD"
+      },
+      {
+        "code": 13,
+        "present": true,
+        "last_seen_unix": 1758990013,
+        "text": "HUMIDITY ABOVE TARGET FOR EXTENDED PERIOD"
+      }
     ]
+  },
+  "history": {
+    "ready": true,
+    "records": 812,
+    "capacity": 59330,
+    "oldest_unix": 1758900000,
+    "next": 1284
   }
 }

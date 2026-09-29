@@ -9,6 +9,8 @@
 #include "app/AppState.h"
 #include "app/ClockModule.h"
 #include "app/EepromStorage.h"
+#include "app/HistoryRecorder.h"
+#include "app/HistoryStore.h"
 #include "domain/FarmController.h"
 #include "ui/screens/testing/FanTestingScreen.h"
 #include "ui/screens/settings/HumiditySetScreen.h"
@@ -47,7 +49,9 @@ ManualFanSetScreen manualFanSetScreen(renderer, appState.farm, appState.ui);
 ErrorLogScreen errorLogScreen(renderer, appState.farm, appState.ui);
 SoilSetScreen soilSetScreen(renderer, appState.farm, appState.ui);
 WifiProvisioning wifiProvisioning;
-NetworkApiServer networkApiServer(appState.farm);
+HistoryStore historyStore;
+HistoryRecorder historyRecorder(appState.farm, historyStore);
+NetworkApiServer networkApiServer(appState.farm, historyStore);
 NtpSync ntpSync(appState.farm);
 WifiSettingsScreen wifiSettingsScreen(renderer, appState.farm, appState.ui, wifiProvisioning);
 UI ui(
@@ -206,16 +210,69 @@ void setup() {
 
     eepromStorage.init();
     farmController.init();
+    historyStore.init();
+    historyRecorder.init(static_cast<uint8_t>(esp_reset_reason()));
     wifiProvisioning.init();
 
     setupButtons();
     ui.init();
 }
 
+namespace {
+    // Debug-only health line: per-stage worst-case loop() time and heap state, printed every 60 s.
+    constexpr uint8_t loopStageCount = 6;
+    constexpr unsigned long healthLogIntervalMs = 60000UL;
+    uint32_t stageMaxUs[loopStageCount] = {};
+    uint32_t loopMaxUs = 0;
+    unsigned long lastHealthLogAt = 0;
+
+    void logHealth(const unsigned long nowMs) {
+        Serial.printf(
+            "HEALTH up=%lus heap=%u min=%u maxblk=%u stack=%u loopMax=%luus stages[btn,farm,hist,ui,eep,net]=%lu,%lu,%lu,%lu,%lu,%lu us\n",
+            nowMs / 1000UL, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(),
+            uxTaskGetStackHighWaterMark(nullptr), static_cast<unsigned long>(loopMaxUs),
+            static_cast<unsigned long>(stageMaxUs[0]), static_cast<unsigned long>(stageMaxUs[1]),
+            static_cast<unsigned long>(stageMaxUs[2]), static_cast<unsigned long>(stageMaxUs[3]),
+            static_cast<unsigned long>(stageMaxUs[4]), static_cast<unsigned long>(stageMaxUs[5])
+        );
+        loopMaxUs = 0;
+        for (uint8_t i = 0; i < loopStageCount; i++) {
+            stageMaxUs[i] = 0;
+        }
+    }
+
+    void timeStage(const uint8_t stage, uint32_t& mark) {
+        const uint32_t nowUs = micros();
+        const uint32_t elapsed = nowUs - mark;
+        if (elapsed > stageMaxUs[stage]) {
+            stageMaxUs[stage] = elapsed;
+        }
+        mark = nowUs;
+    }
+}
+
 void loop() {
+    const uint32_t startUs = micros();
+    uint32_t mark = startUs;
     btn.pullEvents();
+    timeStage(0, mark);
     farmController.loop();
+    timeStage(1, mark);
+    historyRecorder.loop();
+    timeStage(2, mark);
     ui.loop();
+    timeStage(3, mark);
     eepromStorage.sync();
+    timeStage(4, mark);
     serviceNetwork();
+    timeStage(5, mark);
+
+    if (mark - startUs > loopMaxUs) {
+        loopMaxUs = mark - startUs;
+    }
+    const unsigned long nowMs = millis();
+    if (nowMs - lastHealthLogAt >= healthLogIntervalMs) {
+        lastHealthLogAt = nowMs;
+        logHealth(nowMs);
+    }
 }

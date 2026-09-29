@@ -17,6 +17,8 @@ enum class ErrorCode : uint8_t {
     FanExhaustCannotStop = 9,
     NtpSyncFailed = 10,
     WateringPumpOverrun = 11,
+    HumidityLowOutOfRangePersistent = 12,
+    HumidityHighOutOfRangePersistent = 13,
 };
 
 inline bool isValidErrorCode(const ErrorCode code) {
@@ -32,6 +34,8 @@ inline bool isValidErrorCode(const ErrorCode code) {
         case ErrorCode::FanExhaustCannotStop:
         case ErrorCode::NtpSyncFailed:
         case ErrorCode::WateringPumpOverrun:
+        case ErrorCode::HumidityLowOutOfRangePersistent:
+        case ErrorCode::HumidityHighOutOfRangePersistent:
             return true;
         case ErrorCode::None:
         default:
@@ -57,6 +61,8 @@ inline void errorCodeToText(const ErrorCode code, char* outBuffer, const uint8_t
     static const char TXT_FAN_OUT_NO_STOP[] PROGMEM = "EXHAUST FAN FAILURE - NO RPM FEEDBACK";
     static const char TXT_NTP_SYNC_FAILED[] PROGMEM = "NETWORK TIME SYNC FAILED";
     static const char TXT_WATERING_OVERRUN[] PROGMEM = "WATERING PUMP ON TOO LONG - CHECK FOR LEAK";
+    static const char TXT_HUMIDITY_LOW_STUCK[] PROGMEM = "HUMIDITY BELOW TARGET FOR EXTENDED PERIOD";
+    static const char TXT_HUMIDITY_HIGH_STUCK[] PROGMEM = "HUMIDITY ABOVE TARGET FOR EXTENDED PERIOD";
 
     const char* textPtr = TXT_UNKNOWN;
     switch (code) {
@@ -95,6 +101,12 @@ inline void errorCodeToText(const ErrorCode code, char* outBuffer, const uint8_t
             break;
         case ErrorCode::WateringPumpOverrun:
             textPtr = TXT_WATERING_OVERRUN;
+            break;
+        case ErrorCode::HumidityLowOutOfRangePersistent:
+            textPtr = TXT_HUMIDITY_LOW_STUCK;
+            break;
+        case ErrorCode::HumidityHighOutOfRangePersistent:
+            textPtr = TXT_HUMIDITY_HIGH_STUCK;
             break;
         default:
             textPtr = TXT_UNKNOWN;

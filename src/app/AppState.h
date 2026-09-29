@@ -72,6 +72,19 @@ struct ManualFanSettings {
     uint8_t exhaustDuty = 30;
 };
 
+// Which fans the temperature-driven algorithm may command. The fan it does not own becomes a
+// "circulation" fan (blows on the plant, not part of climate control) and always follows
+// ManualFanSettings. Only matters while temperature control is enabled - otherwise both fans are manual.
+enum class FanClimateLayout : uint8_t {
+    Both = 0,
+    IntakeOnly = 1,
+    ExhaustOnly = 2,
+};
+
+struct FanControlSettings {
+    FanClimateLayout climateFans = FanClimateLayout::Both;
+};
+
 struct FanStatus {
     uint16_t intakeRpm = 0;
     uint8_t intakeDuty = 0;
@@ -101,6 +114,22 @@ struct RelayState {
     bool lampEnabled = false;
 };
 
+// Immediate (no persistence delay) plant-area position against the configured control bounds, with a
+// small hysteresis so it doesn't flicker at the boundary: -1 below min, 0 in range / not evaluated,
+// +1 above max. Distinct from the *Persistent errors, which only fire after the excursion has lasted a
+// long time - this is what the history log and charts use to show every excursion.
+struct ClimateRangeStatus {
+    int8_t temperature = 0;
+    int8_t humidity = 0;
+};
+
+// What started the current/last pump pulse (see FarmController::updateWateringControl_).
+enum class WateringTrigger : uint8_t {
+    None = 0,
+    Schedule = 1,
+    SoilDry = 2,
+};
+
 struct TestingControlState {
     bool modeEnabled = false;
     RelayState relays;
@@ -109,7 +138,7 @@ struct TestingControlState {
 };
 
 struct ErrorLogState {
-    static constexpr uint8_t capacity = 12;
+    static constexpr uint8_t capacity = 16;
 
     struct Entry {
         ErrorCode code = ErrorCode::None;
@@ -135,11 +164,14 @@ struct FarmState {
     WateringSettings watering;
     SoilMoistureSettings soilMoistureSettings;
     ManualFanSettings manualFan;
+    FanControlSettings fanControl;
     FanStatus fanStatus;
     ClimateState intakeClimate;
     ClimateState plantClimate;
     SoilMoistureState soilMoisture;
     RelayState relays;
+    ClimateRangeStatus plantRange;
+    WateringTrigger wateringTrigger = WateringTrigger::None;
     TestingControlState testingControl;
     ErrorLogState errorLog;
 };

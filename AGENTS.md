@@ -53,7 +53,8 @@ constant or to a schematic net's GPIO assignment must be cross-checked against t
 
 - `src/main.cpp`: global object wiring, Arduino `setup()` and `loop()`.
 - `src/app/`: application state, board pin/config constants (`BoardConfig.h`, see `docs/pinout.md` for the
-  cross-checked pin table), EEPROM persistence, error codes/log helpers, `SettingsWriter` (shared
+  cross-checked pin table), EEPROM persistence, the flash history log (`HistoryStore`/`HistoryRecorder`, see
+  "History Log"), error codes/log helpers, `SettingsWriter` (shared
   setting validation/apply logic used by the network API), and `RuntimeSecrets` (loads the Network API's TLS
   cert/key and auth token from their own NVS partition — see "Secure Channel").
 - `src/domain/`: hardware-facing controller (`FarmController`).
@@ -71,7 +72,9 @@ constant or to a schematic net's GPIO assignment must be cross-checked against t
   KiCad schematic.
 - `partitions.csv`: custom flash partition table (referenced via `board_build.partitions` in `platformio.ini`) — a
   copy of the espressif32 platform's default with a small `secrets` NVS partition carved out of the unused `spiffs`
-  partition. See "Secure Channel".
+  partition, and the rest of that area (~1.4 MB) turned into the raw `history` log partition (custom data subtype
+  `0x40`) plus a 64 KB `coredump` partition at the end (see "Crash Diagnostics"). See "Secure Channel" and
+  "History Log". The partition table is flashed by a normal `pio run -t upload`.
 - `tools/generate_secrets_partition.py`: generates a fresh Network API pre-shared key and its flashable NVS
   partition image. See "Secure Channel".
 
@@ -93,17 +96,20 @@ Startup order matters:
 2. a short startup clock probe attempts to read the external RTC and, when valid, seeds `TimeLib` system time,
 3. `eepromStorage.init()` loads persisted settings and error memory into `appState.farm`,
 4. `farmController.init()` initializes sensors/relays/fans from loaded state,
-5. `wifiProvisioning.init()` starts non-blocking Wi-Fi connect/portal (see "Network API") — `networkApiServer.init()`
+5. `historyStore.init()` opens the history partition and `historyRecorder.init(resetReason)` snapshots the loaded
+   state as its baseline (settings must already be loaded; see "History Log"),
+6. `wifiProvisioning.init()` starts non-blocking Wi-Fi connect/portal (see "Network API") — `networkApiServer.init()`
    itself (which loads the TLS cert/key and auth token from NVS, see "Secure Channel") only runs later, from
    `serviceNetwork()` on the absent-to-connected transition, not here,
-6. buttons are bound,
-7. `ui.init()` starts the screen lifecycle.
+7. buttons are bound,
+8. `ui.init()` starts the screen lifecycle.
 
 Main loop:
 
 ```cpp
 btn.pullEvents();
 farmController.loop();
+historyRecorder.loop();
 ui.loop();
 eepromStorage.sync();
 serviceNetwork();
@@ -122,6 +128,7 @@ Persistent farm configuration:
 - `WateringSettings`
 - `SoilMoistureSettings`
 - `ManualFanSettings`
+- `FanControlSettings` (which fans temperature control may command, see "Current Domain Design Intent")
 - `ErrorLogState`
 
 Runtime/non-persistent state:
@@ -130,6 +137,8 @@ Runtime/non-persistent state:
 - `ClimateState` sensor readings
 - `SoilMoistureState` latest ADC reading / derived percentage
 - `RelayState` algorithmic relay outputs
+- `ClimateRangeStatus` immediate plant temperature/humidity position vs. the control bounds (see below)
+- `WateringTrigger` what started the current/last pump pulse (schedule vs. soil-dry)
 - `TestingControlState` temporary hardware override state
 - `UiState` navigation state
 
@@ -141,7 +150,7 @@ When adding new state, decide explicitly whether it should be persisted by `Eepr
 
 Current behavior:
 
-- reads DHT sensors alternately,
+- reads DHT sensors alternately through `Dht22` (`src/domain/Dht22.*`, see "DHT22 driver" below),
 - polls the powered soil moisture ADC input (`GPIO32` power enable, `GPIO33` ADC) through a non-blocking state machine
   and prints each completed reading to `Serial` for debug,
 - updates relay pins,
@@ -198,9 +207,27 @@ Current diagnostic rules:
   observation window (`8 min`), if intake humidity did not rise by at least `1.5%`, the error becomes present.
   Additional fast-fail: after warmup, a drop of at least `1.0%` from baseline while humidifier is ON is treated as
   immediate underperformance.
-- `TemperatureLowOutOfRangePersistent` / `TemperatureHighOutOfRangePersistent`: active after plant temperature remains
-  below/above target bounds continuously for `1 hour` while temperature control is enabled and plant DHT is
-  valid/plausible.
+- `TemperatureLowOutOfRangePersistent` / `TemperatureHighOutOfRangePersistent` and
+  `HumidityLowOutOfRangePersistent` / `HumidityHighOutOfRangePersistent`: active after the plant-area temperature /
+  humidity remains below/above its control bounds continuously for `1 hour` while the matching control loop
+  (`temperatureControlEnabled` / `humidityControlEnabled`) is enabled and the plant reading is usable. Both pairs run
+  through one helper (`updateRangeDiagnostic_()`), driven by `ClimateRangeStatus` (below), not by raw comparisons.
+  They only ever *raise* while still out of range (so an error latched before a reboot isn't cleared and then made to
+  wait out the hour again) and clear as soon as the value is back in range or control is disabled.
+
+Plant reading usability (`plantReadingUsable_()`): the plant DHT's last good reading stays usable for `60 s` after a
+failed read (DHT22 occasionally drops a single read). Temperature/humidity control, the fan algorithm, the range
+status and the range diagnostics all use it instead of the raw `isValid` flag — before this, one failed read reset the
+1-hour timers and flipped fans/humidifier to their fallbacks, so a real persistent excursion could go unreported behind
+a merely flaky sensor. A sensor that stays down longer than `60 s` behaves as before (fallback duty, humidifier off,
+range errors cleared; the `Dht*ReadFailed` error covers it).
+
+`ClimateRangeStatus` (`updateClimateRange_()`, every loop after sensors): the *immediate* position of plant temperature
+and humidity against the configured bounds (`-1` below min, `0` fine / control disabled / reading unusable, `+1` above
+max), so the history log and charts can show every excursion, not just hour-long ones. Temperature flags the moment it
+crosses a bound and releases `0.3C` inside it. Humidity flags only `2%` beyond a bound (the humidifier's hysteresis
+routinely dips a little past `min` before reacting; that's normal operation) and releases at the bound. Shared
+`rangeStatus_()` implements both via `enterMargin`/`exitHysteresis`.
 - `FanIntakeCannotStop` / `FanExhaustCannotStop`: treated as tach/fan failure. Active when RPM stays `0` for at least
   `12s` regardless of duty, because this hardware still reports idle RPM even at `0%` duty.
 - `WateringPumpOverrun`: independent watchdog on top of the watering pulse's own `duration_s` cutoff — active when
@@ -246,6 +273,10 @@ Watering pump safety interlock:
   above) — same shape as the humidifier interlock, applied in `activeRelays()`.
 - Testing mode bypasses both the overrun watchdog and this block by design (operator responsibility), same as the
   humidifier.
+
+Adding an error code also means: `ErrorLogState::capacity` must stay ≥ the number of distinct codes (it is `16`; `addError`
+evicts the oldest entry when full, which would silently drop history for a code), and `HistoryRecorder` tracks presence
+in a `uint16_t` bitmask indexed by code, so codes must stay `< 16`.
 
 Error timestamp semantics:
 
@@ -356,7 +387,8 @@ Persisted payload:
 - watering settings,
 - soil moisture settings,
 - manual fan settings,
-- error log.
+- fan control settings (`FanControlSettings`),
+- error log (16 entries).
 
 Not persisted:
 
@@ -376,6 +408,13 @@ On ESP32 the implementation uses `Preferences` / NVS under the existing `EepromS
 Use `flush()` only for explicit forced persistence.
 
 When changing persisted structs, update the EEPROM payload layout and bump `version_` in `EepromStorage`.
+
+The current layout is version `3`. A device still holding a version-`2` blob (no `fanControl`, 12-entry error log) is
+**migrated** rather than reset (`migrateFromV2_()` reads the frozen `LegacyV2*` structs in `EepromStorage.h`, keeps all
+settings and error memory, defaults the new fields, then rewrites as v3) — so a reflash during long-running tests
+doesn't wipe the error history. Never edit the `LegacyV2*` structs; when bumping to v4, add a `LegacyV3*` copy of the
+then-current layout the same way instead of dropping migration. Any other magic/version/checksum mismatch still
+formats to defaults.
 
 ## Error Memory
 
@@ -555,10 +594,78 @@ before changing icon/symbol logic.
 - line 2: marquee text from `ErrorCode`.
 - long confirm clears all errors.
 
+## History Log
+
+The device keeps its own long-term record of what happened, independent of any client being connected, so the
+companion app can chart the past instead of only the live `state` stream. `src/app/HistoryStore.*` persists,
+`src/app/HistoryRecorder.*` decides what to record; wire format: `docs/network-api.md` §4.6 / §5.4.
+
+**Storage (`HistoryStore`).** Raw flash ring on the `history` partition (`0x293000`, ~1.4 MB = 349 sectors ×
+170 records), accessed through `esp_partition_*` — no filesystem, no RAM buffer. Each 4 KB sector = 16-byte header
+(magic, sequence number, first timestamp, check) + 170 fixed 24-byte records (CRC-8 each: a `SampleRecord` or an
+`EventRecord`, `History::Record` union). Records are appended in place (flash only clears bits, so a blank slot is all
+`0xFF`); a sector is erased only when the ring advances into it (one ~50 ms erase per 170 records; total wear per
+sector is a few hundred cycles per decade at the fastest sample rate). Boot recovery scans sector headers for the
+newest sequence and the first free slot of that sector; torn writes are skipped, never overwritten. Positions are
+opaque cursors `(sector seq << 8 | slot)`, monotonic in write order. The store is mutex-protected: the main loop
+appends, the network task reads. If the partition is missing (`history.ready == false`), everything else still works.
+Logic was verified with a host-side simulation (append/wrap/reboot-recovery/torn-write); it has *not* yet been run on
+real flash — first hardware check should be the `HISTORY READY ...` serial line and a `get_history` round trip.
+
+**Recording (`HistoryRecorder`).** Read-only observer of `FarmState`, ticks once per second, and logs nothing until
+the wall clock is valid (`History::minValidUnixTime`) so timestamps are never bogus.
+
+- *Events* are found by diffing state each tick (error present-bitmask, testing mode, algorithmic pump target with
+  its `WateringTrigger`, `ClimateRangeStatus`, control-target config), so changes from the LCD, network API, NTP and
+  the controller are all caught identically without hooking each writer. Boot writes a `boot` event (reset reason +
+  errors present) and a `config` event. Config events make historical threshold bands reconstructible.
+- *Samples* use an **adaptive rate** (constants in `HistoryRecorder.h`): written when a discrete flag flips (relay,
+  sensor validity, range flag, testing mode; ≥2 s apart), when an analog value moves since the last sample
+  (0.5 °C, 2 %RH, 50 soil counts, 5 duty points; ≥30 s apart), or as a heartbeat (5 min). While anything is out of
+  range or an error is present, gaps tighten to 10 s / 60 s. A steady box therefore costs ~300 records/day
+  (~6 months of history in the ring), and an incident is captured in detail.
+- Invalid sensors are logged as `0` with the validity flag cleared, never as their stale last value.
+- Don't add hooks that write history from `FarmController`; if a new fact needs recording, expose it on `FarmState`
+  and diff it in `HistoryRecorder::detectEvents_()` / `buildSample_()` (keeping the 24-byte record size; add a new
+  `EventKind` rather than growing samples, and update `docs/network-api.md`).
+- Not implemented: clearing the log from a client (erasing ~1.4 MB would block the loop for seconds; the ring
+  overwrites itself) — reflash the partition or erase it with `esptool.py erase_region 0x293000 0x15D000` for a reset.
+
+## DHT22 driver
+
+Sensors are read with our own `Dht22` class, **not** the Adafruit DHT library (removed from `lib_deps`). The library's
+40-bit loop has no early exit: if the data line stalls mid-frame (loose connector, floating line) it waits for ~80
+pulse timeouts, each 240 000 `digitalRead` iterations (tens of ms on ESP32), **with interrupts disabled** — which trips
+the interrupt watchdog and reboots the device. This was the real root cause of the `ESP_RST_INT_WDT` resets (core
+dump: `loopTask` in `DHT::read` → `expectPulse`, plant sensor on `GPIO25`, after a connector started dropping out).
+`Dht22::read()` uses a 150 us timeout per pulse and aborts on the first miss, so interrupts are off for at most one
+legitimate frame (~5 ms). Failure kind is kept (`Dht22::lastResult()`: no response / lost mid-frame / checksum) and
+logged to `Serial` on state changes only (`DHT pin N: read failed - ...` / `recovered after N failed reads`) —
+"no response" points at wiring or power, "lost mid-frame" at noise or a marginal contact. Do not reintroduce a
+blocking, interrupt-disabled wait without a hard upper bound; anything that disables interrupts must stay well under
+the 300 ms interrupt-watchdog limit.
+
+## Crash Diagnostics
+
+- **Core dump to flash** is enabled in the Arduino SDK build; a panic or watchdog reset writes an ELF dump to the
+  `coredump` partition (`0x3F0000`, 64 KB). It survives reboots and is overwritten by the next panic. Read it:
+  `esptool.py --chip esp32 -p <port> read_flash 0x3F0000 0x10000 coredump.bin`, then
+  `esp-coredump --chip esp32 info_corefile --core coredump.bin --core-format raw --gdb
+  ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-gdb .pio/build/esp32dev/firmware.elf`.
+  The ELF must be the exact build that was running (the tool checks the app SHA256; symbol addresses only match if
+  the code is identical — keep the `firmware.elf` of any build you flash to a field device).
+- The history log's `boot` event (`a` = `esp_reset_reason()`) is the fast way to see whether/when a reset happened.
+- `main.cpp` prints a `HEALTH` line to `Serial` every 60 s: uptime, free/min-free/largest heap block, loop-task stack
+  headroom and the worst per-stage `loop()` time in that window (buttons, farm, history, ui, eeprom, network). A
+  `loopMax` far above ~50 ms means something is starving the main loop (this is how the TLS-handshake stall below
+  was found).
+- Opening the serial port resets the board (CP2102 DTR/RTS auto-reset) — a reset right after connecting a monitor
+  is not a crash.
+
 ## Serial API Status
 
 Serial is a **plain read-only debug log stream** — `Serial.println`-style output only (RTC-probe status in
-`main.cpp`, display-health transitions in `ScreenRenderer`, soil-sensor readings in `FarmController`). It has no
+`main.cpp`, display-health transitions in `ScreenRenderer`, soil-sensor readings in `FarmController`, DHT failures in `Dht22`, the periodic `HEALTH` line in `main.cpp`). It has no
 command parser and is not a control surface. There used to be a text-based request/response protocol here
 (`SerialCommandController` / `docs/serial-api.md`); it has been removed now that the network API (below) is the real
 control/telemetry surface. Do not add command/response handling back into serial output — if a debug interface needs
@@ -592,6 +699,10 @@ touching the code.
   `wss://` listener on `/ws`, started once `WifiProvisioning` reports a station-mode connection (not served during
   AP/portal mode). It holds a `FarmState&` — same shared state the LCD UI reads/writes, per "Concurrent Control
   Surfaces" above, no separate state model.
+  - The HTTPS server task is pinned to core 0 (`config.httpd.core_id = 0` in `NetworkApiServer::init()`); `loop()`
+    runs on core 1. Unpinned, the TLS handshake (software ECC, ~0.8 s of CPU) preempted `loop()` for its whole
+    duration (the server task outranks the loop task) — every browser connection attempt froze fan/relay control and
+    diagnostics for almost a second. Keep any long crypto/network work off core 1.
   - `init()` loads the TLS cert/key and the auth token from the `secrets` NVS partition (see "Secure Channel") and
     refuses to start the server at all if any of them are missing — no insecure fallback mode.
   - Per-connection state (`ClientSession`: socket fd, whether it's authenticated, when it connected) lives in a
@@ -607,8 +718,9 @@ touching the code.
     session accepts exactly one message type, `auth`; everything else - wrong token, wrong type, malformed JSON -
     returns `ESP_FAIL` from the handler, which `esp_http_server` treats as "close this socket" (see "Secure
     Channel").
-  - Once authenticated, sends the initial `"state"` snapshot, then dispatches `write_setting`/`clear_errors`/`ping`
-    the same as before (`applySettingByKeyValue()` in `src/app/SettingsWriter.*`, `ErrorLog.h` helpers). Replies use
+  - Once authenticated, sends the initial `"state"` snapshot, then dispatches `write_setting`/`clear_errors`/`ping`/
+    `get_history` the same as before (`get_history` is paged, at most 64 records per reply, so its JSON never needs
+    more than a few tens of KB of heap; see "History Log") (`applySettingByKeyValue()` in `src/app/SettingsWriter.*`, `ErrorLog.h` helpers). Replies use
     `httpd_ws_send_frame()` (synchronous, only valid from within the handler that owns `req`).
   - Periodic broadcast (`loop()`, 1000 ms cadence) can't reuse `httpd_ws_send_frame()` since it's not running inside
     a request handler for any of the target connections - it queues a callback via `httpd_queue_work()` (the
@@ -640,6 +752,7 @@ from C++ (`#include "esp_https_server.h"`, an `extern "C"` API) once you know it
 support (`httpd_ws_*` functions) and even a `client_verify_cert_pem` field for full mTLS if ever needed, though this
 app doesn't use it. With app-layer AES-GCM now redundant (TLS already covers confidentiality/integrity for the whole
 connection), authentication simplified from a full HKDF handshake down to a single compared token - see §2 above.
+(Flash budget note: after the history log and range diagnostics the app is at ~87% of its 1.25 MB partition.)
 Measured flash delta of the whole swap (`esp_https_server` in, `ESPAsyncWebServer`/`AsyncTCP`/the old AES-GCM module
 out): **+70.7 KB** (78.6% → 84.2% of the app partition) - a real cost, unlike the ~5 KB the app-layer-crypto version
 cost, but the platform's own X.509/TLS machinery wasn't linked in at all before this, so it was never going to be
@@ -705,6 +818,20 @@ Fan control has two modes, selected by `ClimateTargets::temperatureControlEnable
   the plant sensor is invalid/implausible, falls back to the flat `safeVentilationDutyPercent` baseline instead of
   attempting the calculation — same "not dangerous, degrade to a safe default" bucket as before, this just replaces
   what used to be the *only* behavior in this mode with the *fallback* behavior for when real data isn't available.
+
+Single-fan / circulation-fan layout (`FanControlSettings::climateFans`, network key `fan.climate_fans`):
+
+- `Both` (default): as above, both fans follow the algorithm when temperature control is enabled.
+- `IntakeOnly` / `ExhaustOnly`: only that fan is a climate fan (the one that pushes air in / out). The other is a
+  *circulation* fan aimed at the plant: it is never driven by temperature control and always follows its
+  `ManualFanSettings` duty, so the owner sets it by hand (LCD `ManualFanSetScreen` or `manual_fan.*_duty`).
+- Only matters while `temperatureControlEnabled`; with it off both fans are manual regardless of layout.
+- `updateFanControlMode_()` starts from the manual duties for both fans and then overrides just the fan(s) the layout
+  hands to the algorithm. Fan RPM diagnostics still apply to both fans (a circulation fan that stops is still a fault).
+- The layout is exposed only through the network API today; there is deliberately no LCD screen for it yet (the LCD UI
+  is constrained, see "LCD Renderer Conventions"). It is included in the history `config` event.
+- Caveat: `HumidifierUnderperformance` watches the *intake* DHT as its reference for "is the humidifier raising
+  humidity"; that assumption is weakest when the intake fan is the circulation fan.
 
 Testing mode overrides whichever of these (manual or algorithmic) is currently in effect, the same as it overrides
 relays — see "Testing Mode Override".

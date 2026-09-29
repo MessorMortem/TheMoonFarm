@@ -28,7 +28,25 @@ namespace {
     constexpr unsigned long humidifierWarmupMs = 90UL * 1000UL;
     constexpr unsigned long humidifierObservationWindowMs = 8UL * 60UL * 1000UL;
 
-    constexpr unsigned long temperatureOutOfRangeErrorDelayMs = 60UL * 60UL * 1000UL;
+    // How long plant-area temperature/humidity must stay outside the configured control bounds before
+    // the *OutOfRangePersistent error latches (short excursions are still visible in the history log via
+    // ClimateRangeStatus, they just aren't error-worthy).
+    constexpr unsigned long climateOutOfRangeErrorDelayMs = 60UL * 60UL * 1000UL;
+
+    // A plant-sensor reading stays usable for control/diagnostics for this long after the last good
+    // read. A DHT22 occasionally fails a single read; without this, every such blip would flip fans to
+    // the safe baseline, cut the humidifier, and restart the "out of range for an hour" timers, so a
+    // real persistent excursion could go unreported behind a flaky sensor.
+    constexpr unsigned long plantReadingMaxAgeMs = 60UL * 1000UL;
+
+    // Range-status thresholds (see FarmController::rangeStatus_): temperature is flagged the moment it
+    // crosses a bound and released 0.3C inside it. Humidity is flagged only once it is 2% beyond a bound,
+    // because the humidifier's own hysteresis control routinely dips slightly past `min` before reacting
+    // - that is normal operation, not an excursion worth an event - and is released back at the bound.
+    constexpr float temperatureRangeEnterMarginC = 0.0F;
+    constexpr float temperatureRangeExitHysteresisC = 0.3F;
+    constexpr float humidityRangeEnterMarginPercent = 2.0F;
+    constexpr float humidityRangeExitHysteresisPercent = 0.0F;
     constexpr unsigned long fanNoRpmErrorDelayMs = 12UL * 1000UL;
 
     // Baseline duty while plant temperature is within target range, and the fallback whenever
@@ -53,8 +71,8 @@ namespace {
 
 FarmController::FarmController(FarmState& farmState)
     : farm(farmState),
-      intakeDht_(BoardConfig::dhtIntakePin, DHT22),
-      plantDht_(BoardConfig::dhtPlantPin, DHT22) {
+      intakeDht_(BoardConfig::dhtIntakePin),
+      plantDht_(BoardConfig::dhtPlantPin) {
 }
 
 void FarmController::init() {
@@ -66,11 +84,12 @@ void FarmController::init() {
 void FarmController::loop() {
     const unsigned long now = millis();
     updateSensors_(now);
+    updateClimateRange_(now);
     updateLampSchedule_();
-    updateHumidityControl_();
+    updateHumidityControl_(now);
     updateWateringControl_(now);
     updateActuators_();
-    updateFanControlMode_();
+    updateFanControlMode_(now);
     updateFans_(now);
     runDiagnostics_(now);
 }
@@ -229,13 +248,72 @@ bool FarmController::isMinuteOfDayInSchedule_(
     return nowMinuteOfDay >= startMinuteOfDay || nowMinuteOfDay < endMinuteOfDay;
 }
 
-void FarmController::updateHumidityControl_() {
+bool FarmController::plantReadingUsable_(const unsigned long now) const {
+    const ClimateState& plant = farm.plantClimate;
+    return plant.lastSuccessfulReadAt != 0 &&
+           now - plant.lastSuccessfulReadAt <= plantReadingMaxAgeMs &&
+           !areClimateValuesImplausible_(plant);
+}
+
+int8_t FarmController::rangeStatus_(
+    const int8_t previous,
+    const float value,
+    const float low,
+    const float high,
+    const float enterMargin,
+    const float exitHysteresis
+) {
+    if (value < low - enterMargin) {
+        return -1;
+    }
+    if (value > high + enterMargin) {
+        return 1;
+    }
+    if (previous < 0 && value < low + exitHysteresis) {
+        return -1;
+    }
+    if (previous > 0 && value > high - exitHysteresis) {
+        return 1;
+    }
+    return 0;
+}
+
+void FarmController::updateClimateRange_(const unsigned long now) {
+    ClimateRangeStatus& range = farm.plantRange;
+
+    if (!plantReadingUsable_(now)) {
+        range = ClimateRangeStatus{};
+        return;
+    }
+
+    const ClimateTargets& targets = farm.climateTargets;
+    range.temperature = targets.temperatureControlEnabled
+        ? rangeStatus_(
+              range.temperature,
+              farm.plantClimate.temperature,
+              static_cast<float>(targets.temperatureMinC),
+              static_cast<float>(targets.temperatureMaxC),
+              temperatureRangeEnterMarginC,
+              temperatureRangeExitHysteresisC)
+        : 0;
+    range.humidity = targets.humidityControlEnabled
+        ? rangeStatus_(
+              range.humidity,
+              farm.plantClimate.humidity,
+              static_cast<float>(targets.humidityMinPercent),
+              static_cast<float>(targets.humidityMaxPercent),
+              humidityRangeEnterMarginPercent,
+              humidityRangeExitHysteresisPercent)
+        : 0;
+}
+
+void FarmController::updateHumidityControl_(const unsigned long now) {
     if (!farm.climateTargets.humidityControlEnabled) {
         farm.relays.humidifierEnabled = false;
         return;
     }
 
-    if (!farm.plantClimate.isValid || isClimateImplausible_(farm.plantClimate)) {
+    if (!plantReadingUsable_(now)) {
         // Can't confirm the target is actually being met without valid plant-area feedback - default
         // to off, the safe side for an actuator already treated as potentially dangerous when
         // unsupervised (see updateHumidifierDiagnostics_ / "Fault Handling Policy" in AGENTS.md).
@@ -282,6 +360,7 @@ void FarmController::updateWateringControl_(const unsigned long now) {
         // again - the same self-limiting shape as the humidifier diagnostic's re-arm logic.
         soilDryStartedAt_ = 0;
         farm.relays.pumpEnabled = true;
+        farm.wateringTrigger = WateringTrigger::SoilDry;
         wateringPulseStartedAt_ = now;
         return;
     }
@@ -292,6 +371,7 @@ void FarmController::updateWateringControl_(const unsigned long now) {
     }
 
     farm.relays.pumpEnabled = true;
+    farm.wateringTrigger = WateringTrigger::Schedule;
     wateringPulseStartedAt_ = now;
 }
 
@@ -316,23 +396,33 @@ bool FarmController::shouldStartSoilTriggeredWatering_(const unsigned long now) 
     return now - soilDryStartedAt_ >= soilSensorDryTriggerDelayMs_();
 }
 
-void FarmController::updateFanControlMode_() {
-    if (farm.climateTargets.temperatureControlEnabled) {
-        uint8_t duty = safeVentilationDutyPercent;
-        if (farm.plantClimate.isValid && !isClimateImplausible_(farm.plantClimate)) {
-            duty = computeTemperatureDrivenFanDuty_(
-                farm.plantClimate.temperature,
-                farm.climateTargets.temperatureMinC,
-                farm.climateTargets.temperatureMaxC
-            );
-        }
-        farm.fanStatus.intakeDuty = duty;
-        farm.fanStatus.exhaustDuty = duty;
+void FarmController::updateFanControlMode_(const unsigned long now) {
+    // Manual duties are the baseline for both fans. While temperature control is enabled, the
+    // algorithm overrides only the fan(s) it owns per FanClimateLayout; a fan it doesn't own is a
+    // circulation fan (aimed at the plant) and keeps following its manual duty regardless.
+    farm.fanStatus.intakeDuty = farm.manualFan.intakeDuty;
+    farm.fanStatus.exhaustDuty = farm.manualFan.exhaustDuty;
+
+    if (!farm.climateTargets.temperatureControlEnabled) {
         return;
     }
 
-    farm.fanStatus.intakeDuty = farm.manualFan.intakeDuty;
-    farm.fanStatus.exhaustDuty = farm.manualFan.exhaustDuty;
+    uint8_t duty = safeVentilationDutyPercent;
+    if (plantReadingUsable_(now)) {
+        duty = computeTemperatureDrivenFanDuty_(
+            farm.plantClimate.temperature,
+            farm.climateTargets.temperatureMinC,
+            farm.climateTargets.temperatureMaxC
+        );
+    }
+
+    const FanClimateLayout layout = farm.fanControl.climateFans;
+    if (layout != FanClimateLayout::ExhaustOnly) {
+        farm.fanStatus.intakeDuty = duty;
+    }
+    if (layout != FanClimateLayout::IntakeOnly) {
+        farm.fanStatus.exhaustDuty = duty;
+    }
 }
 
 uint8_t FarmController::computeTemperatureDrivenFanDuty_(
@@ -382,7 +472,7 @@ void FarmController::updateFans_(const unsigned long now) {
 }
 
 void FarmController::readSensor_(const SensorSlot sensorSlot, const unsigned long now) {
-    DHT* sensor = nullptr;
+    Dht22* sensor = nullptr;
     ClimateState* climate = nullptr;
 
     switch (sensorSlot) {
@@ -400,8 +490,12 @@ void FarmController::readSensor_(const SensorSlot sensorSlot, const unsigned lon
         return;
     }
 
-    const float humidity = sensor->readHumidity();
-    const float temperature = sensor->readTemperature();
+    float humidity = NAN;
+    float temperature = NAN;
+    if (!sensor->read(humidity, temperature)) {
+        humidity = NAN;
+        temperature = NAN;
+    }
     updateClimateState_(*climate, humidity, temperature, now);
 }
 
@@ -503,7 +597,7 @@ void FarmController::runDiagnostics_(const unsigned long now) {
     updateSensorDiagnostics_(now);
     updateImplausibleSensorDiagnostics_(now);
     updateHumidifierDiagnostics_(now, humidifierActive);
-    updateTemperatureDiagnostics_(now);
+    updateClimateRangeDiagnostics_(now);
     updateFanDiagnostics_(now, intakeDuty, exhaustDuty);
     updateWateringOverrunDiagnostics_(now, relays.pumpEnabled);
 }
@@ -568,49 +662,57 @@ void FarmController::updateHumidifierDiagnostics_(const unsigned long now, const
     humidifierBaselineHumidity_ = farm.intakeClimate.humidity;
 }
 
-void FarmController::updateTemperatureDiagnostics_(const unsigned long now) {
-    if (!farm.climateTargets.temperatureControlEnabled || !farm.plantClimate.isValid || isClimateImplausible_(farm.plantClimate)) {
-        lowTempOutOfRangeStartedAt_ = 0;
-        highTempOutOfRangeStartedAt_ = 0;
-        setDiagnosticErrorState_(ErrorCode::TemperatureLowOutOfRangePersistent, false);
-        setDiagnosticErrorState_(ErrorCode::TemperatureHighOutOfRangePersistent, false);
+void FarmController::updateClimateRangeDiagnostics_(const unsigned long now) {
+    updateRangeDiagnostic_(
+        now,
+        farm.plantRange.temperature,
+        lowTempOutOfRangeStartedAt_,
+        highTempOutOfRangeStartedAt_,
+        ErrorCode::TemperatureLowOutOfRangePersistent,
+        ErrorCode::TemperatureHighOutOfRangePersistent);
+    updateRangeDiagnostic_(
+        now,
+        farm.plantRange.humidity,
+        lowHumidityOutOfRangeStartedAt_,
+        highHumidityOutOfRangeStartedAt_,
+        ErrorCode::HumidityLowOutOfRangePersistent,
+        ErrorCode::HumidityHighOutOfRangePersistent);
+}
+
+void FarmController::updateRangeDiagnostic_(
+    const unsigned long now,
+    const int8_t status,
+    unsigned long& lowStartedAt,
+    unsigned long& highStartedAt,
+    const ErrorCode lowCode,
+    const ErrorCode highCode
+) {
+    // status is 0 whenever the control loop is disabled or the plant reading isn't usable (see
+    // updateClimateRange_), which correctly clears both errors and both timers.
+    if (status == 0) {
+        lowStartedAt = 0;
+        highStartedAt = 0;
+        setDiagnosticErrorState_(lowCode, false);
+        setDiagnosticErrorState_(highCode, false);
         return;
     }
 
-    const float temperature = farm.plantClimate.temperature;
-    const float minTarget = static_cast<float>(farm.climateTargets.temperatureMinC);
-    const float maxTarget = static_cast<float>(farm.climateTargets.temperatureMaxC);
+    unsigned long& startedAt = status < 0 ? lowStartedAt : highStartedAt;
+    unsigned long& oppositeStartedAt = status < 0 ? highStartedAt : lowStartedAt;
+    const ErrorCode code = status < 0 ? lowCode : highCode;
+    const ErrorCode oppositeCode = status < 0 ? highCode : lowCode;
 
-    if (temperature < minTarget) {
-        if (lowTempOutOfRangeStartedAt_ == 0) {
-            lowTempOutOfRangeStartedAt_ = now;
-        }
-
-        highTempOutOfRangeStartedAt_ = 0;
-        setDiagnosticErrorState_(ErrorCode::TemperatureHighOutOfRangePersistent, false);
-        setDiagnosticErrorState_(
-            ErrorCode::TemperatureLowOutOfRangePersistent,
-            now - lowTempOutOfRangeStartedAt_ >= temperatureOutOfRangeErrorDelayMs);
-        return;
+    if (startedAt == 0) {
+        startedAt = now;
     }
+    oppositeStartedAt = 0;
+    setDiagnosticErrorState_(oppositeCode, false);
 
-    if (temperature > maxTarget) {
-        if (highTempOutOfRangeStartedAt_ == 0) {
-            highTempOutOfRangeStartedAt_ = now;
-        }
-
-        lowTempOutOfRangeStartedAt_ = 0;
-        setDiagnosticErrorState_(ErrorCode::TemperatureLowOutOfRangePersistent, false);
-        setDiagnosticErrorState_(
-            ErrorCode::TemperatureHighOutOfRangePersistent,
-            now - highTempOutOfRangeStartedAt_ >= temperatureOutOfRangeErrorDelayMs);
-        return;
+    // Only ever raises while still out of range: an error latched before a reboot stays latched instead
+    // of being cleared and then having to wait out the whole delay again.
+    if (now - startedAt >= climateOutOfRangeErrorDelayMs) {
+        setDiagnosticErrorState_(code, true);
     }
-
-    lowTempOutOfRangeStartedAt_ = 0;
-    highTempOutOfRangeStartedAt_ = 0;
-    setDiagnosticErrorState_(ErrorCode::TemperatureLowOutOfRangePersistent, false);
-    setDiagnosticErrorState_(ErrorCode::TemperatureHighOutOfRangePersistent, false);
 }
 
 void FarmController::updateFanDiagnostics_(const unsigned long now, const uint8_t intakeDuty, const uint8_t exhaustDuty) {
@@ -685,10 +787,10 @@ void FarmController::setDiagnosticErrorState_(const ErrorCode code, const bool i
 }
 
 bool FarmController::isClimateImplausible_(const ClimateState& climate) {
-    if (!climate.isValid) {
-        return false;
-    }
+    return climate.isValid && areClimateValuesImplausible_(climate);
+}
 
+bool FarmController::areClimateValuesImplausible_(const ClimateState& climate) {
     return
         climate.humidity < minPlausibleHumidityPercent ||
         climate.humidity > maxPlausibleHumidityPercent ||

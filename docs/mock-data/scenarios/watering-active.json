@@ -1,32 +1,101 @@
 {
   "type": "state",
   "settings": {
-    "light": { "start_min": 480, "end_min": 1200 },
-    "humidity": { "ctrl": true, "min": 65, "max": 80 },
-    "temperature": { "ctrl": true, "min_c": 20, "max_c": 26 },
-    "watering": { "enabled": true, "interval_min": 150, "duration_s": 3 },
-    "soil": { "interval_s": 30, "threshold_raw": 1433, "delay_s": 300 },
-    "manual_fan": { "intake_duty": 30, "exhaust_duty": 30 }
+    "light": {
+      "start_min": 480,
+      "end_min": 1200
+    },
+    "humidity": {
+      "ctrl": true,
+      "min": 65,
+      "max": 80
+    },
+    "temperature": {
+      "ctrl": true,
+      "min_c": 20,
+      "max_c": 26
+    },
+    "watering": {
+      "enabled": true,
+      "interval_min": 150,
+      "duration_s": 3
+    },
+    "soil": {
+      "interval_s": 30,
+      "threshold_raw": 1433,
+      "delay_s": 300
+    },
+    "manual_fan": {
+      "intake_duty": 30,
+      "exhaust_duty": 30
+    },
+    "fan": {
+      "climate_fans": "both"
+    }
   },
   "sensors": {
-    "intake": { "valid": true, "temp_c": 23.8, "humidity_pct": 57.1, "last_read_ms": 900041, "last_ok_ms": 900041 },
-    "plant": { "valid": true, "temp_c": 23.0, "humidity_pct": 66.4, "last_read_ms": 900041, "last_ok_ms": 900041 },
-    "soil": { "valid": true, "raw": 3400, "moisture_pct": 16.97, "last_read_ms": 900041, "last_ok_ms": 900041 }
+    "intake": {
+      "valid": true,
+      "temp_c": 23.8,
+      "humidity_pct": 57.1,
+      "last_read_ms": 900041,
+      "last_ok_ms": 900041
+    },
+    "plant": {
+      "valid": true,
+      "temp_c": 23.0,
+      "humidity_pct": 66.4,
+      "last_read_ms": 900041,
+      "last_ok_ms": 900041,
+      "temp_range": 0,
+      "humidity_range": 0
+    },
+    "soil": {
+      "valid": true,
+      "raw": 3400,
+      "moisture_pct": 16.97,
+      "last_read_ms": 900041,
+      "last_ok_ms": 900041
+    }
   },
   "actuators": {
     "testing_mode": false,
     "relay": {
-      "target": { "pump": true, "humidifier": false, "lamp": true },
-      "active": { "pump": true, "humidifier": false, "lamp": true }
+      "target": {
+        "pump": true,
+        "humidifier": false,
+        "lamp": true
+      },
+      "active": {
+        "pump": true,
+        "humidifier": false,
+        "lamp": true
+      }
     },
     "fan": {
-      "target": { "intake_duty": 30, "exhaust_duty": 30 },
-      "active": { "intake_duty": 30, "exhaust_duty": 30 },
-      "rpm": { "intake": 900, "exhaust": 880 }
+      "target": {
+        "intake_duty": 30,
+        "exhaust_duty": 30
+      },
+      "active": {
+        "intake_duty": 30,
+        "exhaust_duty": 30
+      },
+      "rpm": {
+        "intake": 900,
+        "exhaust": 880
+      }
     }
   },
   "errors": {
     "count": 0,
     "entries": []
+  },
+  "history": {
+    "ready": true,
+    "records": 812,
+    "capacity": 59330,
+    "oldest_unix": 1758900000,
+    "next": 1284
   }
 }

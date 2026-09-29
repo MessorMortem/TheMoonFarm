@@ -28,6 +28,9 @@
     "manual_fan": {
       "intake_duty": 30,
       "exhaust_duty": 30
+    },
+    "fan": {
+      "climate_fans": "both"
     }
   },
   "sensors": {
@@ -43,7 +46,9 @@
       "temp_c": 22.1,
       "humidity_pct": 72.3,
       "last_read_ms": 126541,
-      "last_ok_ms": 126541
+      "last_ok_ms": 126541,
+      "temp_range": 0,
+      "humidity_range": 0
     },
     "soil": {
       "valid": true,
@@ -85,5 +90,12 @@
   "errors": {
     "count": 0,
     "entries": []
+  },
+  "history": {
+    "ready": true,
+    "records": 812,
+    "capacity": 59330,
+    "oldest_unix": 1758900000,
+    "next": 1284
   }
 }

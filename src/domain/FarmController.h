@@ -2,9 +2,9 @@
 #define THEMOONFARM_FARMCONTROLLER_H
 
 #include <Arduino.h>
-#include <DHT.h>
 
 #include "app/AppState.h"
+#include "domain/Dht22.h"
 
 class FarmController {
 public:
@@ -42,21 +42,33 @@ private:
     void updateSoilSensor_(unsigned long now);
     void updateActuators_();
     void updateLampSchedule_();
-    void updateHumidityControl_();
+    void updateClimateRange_(unsigned long now);
+    void updateHumidityControl_(unsigned long now);
     void updateWateringControl_(unsigned long now);
     bool shouldStartSoilTriggeredWatering_(unsigned long now);
-    void updateFanControlMode_();
+    void updateFanControlMode_(unsigned long now);
     static uint8_t computeTemperatureDrivenFanDuty_(float temperatureC, uint8_t minC, uint8_t maxC);
     void updateFans_(unsigned long now);
     void runDiagnostics_(unsigned long now);
     void updateSensorDiagnostics_(unsigned long now);
     void updateImplausibleSensorDiagnostics_(unsigned long now);
     void updateHumidifierDiagnostics_(unsigned long now, bool humidifierActive);
-    void updateTemperatureDiagnostics_(unsigned long now);
+    void updateClimateRangeDiagnostics_(unsigned long now);
+    void updateRangeDiagnostic_(
+        unsigned long now,
+        int8_t status,
+        unsigned long& lowStartedAt,
+        unsigned long& highStartedAt,
+        ErrorCode lowCode,
+        ErrorCode highCode);
     void updateFanDiagnostics_(unsigned long now, uint8_t intakeDuty, uint8_t exhaustDuty);
     void updateWateringOverrunDiagnostics_(unsigned long now, bool pumpCommandedOn);
     void setDiagnosticErrorState_(ErrorCode code, bool isActive);
+    bool plantReadingUsable_(unsigned long now) const;
+    static int8_t rangeStatus_(
+        int8_t previous, float value, float low, float high, float enterMargin, float exitHysteresis);
     static bool isClimateImplausible_(const ClimateState& climate);
+    static bool areClimateValuesImplausible_(const ClimateState& climate);
     static bool isHumidityRisingExpected_(float humidityPercent);
     static bool isMinuteOfDayInSchedule_(uint16_t nowMinuteOfDay, uint16_t startMinuteOfDay, uint16_t endMinuteOfDay);
     void readSensor_(SensorSlot sensorSlot, unsigned long now);
@@ -77,8 +89,8 @@ private:
 
     FarmState& farm;
 
-    DHT intakeDht_;
-    DHT plantDht_;
+    Dht22 intakeDht_;
+    Dht22 plantDht_;
 
     unsigned long lastSensorReadAt_ = 0;
     unsigned long lastFanSampleAt_ = 0;
@@ -96,6 +108,8 @@ private:
 
     unsigned long lowTempOutOfRangeStartedAt_ = 0;
     unsigned long highTempOutOfRangeStartedAt_ = 0;
+    unsigned long lowHumidityOutOfRangeStartedAt_ = 0;
+    unsigned long highHumidityOutOfRangeStartedAt_ = 0;
 
     unsigned long intakeFanNoRpmStartedAt_ = 0;
     unsigned long exhaustFanNoRpmStartedAt_ = 0;

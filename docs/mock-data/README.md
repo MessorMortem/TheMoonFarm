@@ -34,6 +34,16 @@ inconvenient, slow, or unsafe to reproduce on demand:
   `docs/network-api.md` §5.1, plus sensor values at their display extremes — for number formatting/width
   checks, not a realistic device state.
 
+**Note:** `scenarios/*.json` were updated for the newest firmware (`settings.fan`, `sensors.plant.temp_range`/
+`humidity_range`, top-level `history`, error codes 12/13). `state-sample.json`/`state-stream.jsonl` are real captures
+from before those fields existed, so they lack them — treat the new fields as optional when reading those.
+
+## History log (`history-sample.json`)
+
+Synthetic `history` reply (`docs/network-api.md` §4.6) covering one 24 h window with a heat excursion: `temp_range`
+events, a delayed `error_raised` 7 and its `error_cleared`, watering pulses, and relay/lamp flag changes. Packed into a
+single page for convenience — real replies are at most 64 records, paged via `next`/`more`. Values are tenths.
+
 ## Non-`state` message shapes (`protocol-responses.json`)
 
 `write_setting_result`/`clear_errors_result`/`error` replies and their documented error strings, transcribed

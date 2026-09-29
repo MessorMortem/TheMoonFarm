@@ -43,6 +43,25 @@ bool parseBool(const char* text, bool& outValue) {
     return false;
 }
 
+bool parseFanClimateLayout(const char* text, FanClimateLayout& outValue) {
+    if (equalsIgnoreCase(text, "both") || equalsIgnoreCase(text, "0")) {
+        outValue = FanClimateLayout::Both;
+        return true;
+    }
+
+    if (equalsIgnoreCase(text, "intake") || equalsIgnoreCase(text, "1")) {
+        outValue = FanClimateLayout::IntakeOnly;
+        return true;
+    }
+
+    if (equalsIgnoreCase(text, "exhaust") || equalsIgnoreCase(text, "2")) {
+        outValue = FanClimateLayout::ExhaustOnly;
+        return true;
+    }
+
+    return false;
+}
+
 bool parseUint16(const char* text, uint16_t& outValue) {
     if (*text == '\0') {
         return false;
@@ -217,6 +236,15 @@ bool applySettingByKeyValue(FarmState& farm, const char* key, const char* value)
             return false;
         }
         farm.manualFan.exhaustDuty = u8Buffer;
+        return true;
+    }
+
+    if (equalsIgnoreCase(key, "fan.climate_fans")) {
+        FanClimateLayout layout = FanClimateLayout::Both;
+        if (!parseFanClimateLayout(value, layout)) {
+            return false;
+        }
+        farm.fanControl.climateFans = layout;
         return true;
     }
 

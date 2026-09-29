@@ -12,6 +12,36 @@
 namespace {
 constexpr unsigned long stateBroadcastIntervalMs = 1000UL;
 constexpr uint8_t errorTextBufferSize = 64U;
+constexpr uint32_t defaultHistoryPageLimit = 40U;
+constexpr uint32_t maxHistoryPageLimit = 64U;
+// Upper bound on records examined (not returned) per get_history call, so a `since_unix` filter over a
+// long stretch of older records can't keep the network task busy indefinitely - the client just continues
+// from `next`.
+constexpr uint32_t maxHistoryScanPerRequest = 400U;
+
+const char* historyEventName(const uint8_t kind) {
+    switch (static_cast<History::EventKind>(kind)) {
+        case History::EventKind::Boot: return "boot";
+        case History::EventKind::ErrorRaised: return "error_raised";
+        case History::EventKind::ErrorCleared: return "error_cleared";
+        case History::EventKind::TestingMode: return "testing_mode";
+        case History::EventKind::WateringStarted: return "watering_started";
+        case History::EventKind::WateringEnded: return "watering_ended";
+        case History::EventKind::TempRange: return "temp_range";
+        case History::EventKind::HumidityRange: return "humidity_range";
+        case History::EventKind::Config: return "config";
+        default: return "unknown";
+    }
+}
+
+const char* fanLayoutName(const FanClimateLayout layout) {
+    switch (layout) {
+        case FanClimateLayout::IntakeOnly: return "intake";
+        case FanClimateLayout::ExhaustOnly: return "exhaust";
+        case FanClimateLayout::Both:
+        default: return "both";
+    }
+}
 
 bool hexDecode(const char* hex, uint8_t* out, const size_t outLen) {
     if (hex == nullptr || strlen(hex) != outLen * 2) {
@@ -38,8 +68,9 @@ bool hexDecode(const char* hex, uint8_t* out, const size_t outLen) {
 }
 }
 
-NetworkApiServer::NetworkApiServer(FarmState& farmState)
-    : farm_(farmState) {
+NetworkApiServer::NetworkApiServer(FarmState& farmState, HistoryStore& historyStore)
+    : farm_(farmState),
+      history_(historyStore) {
 }
 
 void NetworkApiServer::init(const char* hostname) {
@@ -58,6 +89,9 @@ void NetworkApiServer::init(const char* hostname) {
 
     httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
     config.httpd.max_open_sockets = maxClientSessions;
+    // Keep the TLS handshake (software ECC, ~0.8 s of CPU) off the core running loop() (core 1): with the
+    // default tskNO_AFFINITY the higher-priority server task starved farm control/UI for the whole handshake.
+    config.httpd.core_id = 0;
     config.cacert_pem = reinterpret_cast<const uint8_t*>(cert_);
     config.cacert_len = certLen;
     config.prvtkey_pem = reinterpret_cast<const uint8_t*>(privateKey_);
@@ -221,6 +255,11 @@ void NetworkApiServer::handleMessage_(httpd_req_t* req, ClientSession& session, 
         return;
     }
 
+    if (strcmp(type, "get_history") == 0) {
+        handleGetHistory_(req, request);
+        return;
+    }
+
     JsonDocument response;
     response["type"] = "error";
     response["message"] = "unknown_type";
@@ -283,6 +322,101 @@ void NetworkApiServer::handleClearErrors_(httpd_req_t* req, const JsonVariantCon
     }
 
     sendJson_(req, response);
+}
+
+void NetworkApiServer::handleGetHistory_(httpd_req_t* req, const JsonVariantConst request) {
+    JsonDocument response;
+    response["type"] = "history";
+
+    if (!history_.ready()) {
+        response["ok"] = false;
+        response["error"] = "history_unavailable";
+        sendJson_(req, response);
+        return;
+    }
+
+    const uint32_t since = request["since_unix"] | 0U;
+    uint32_t cursor = request["from"] | 0U;
+    uint32_t limit = request["limit"] | defaultHistoryPageLimit;
+    if (limit == 0 || limit > maxHistoryPageLimit) {
+        limit = limit == 0 ? defaultHistoryPageLimit : maxHistoryPageLimit;
+    }
+    if (request["from"].isNull() && since != 0) {
+        cursor = history_.cursorSince(since);
+    }
+
+    JsonArray records = response["records"].to<JsonArray>();
+    uint32_t returned = 0;
+    uint32_t scanned = 0;
+    History::Record record;
+    while (returned < limit && scanned < maxHistoryScanPerRequest) {
+        uint32_t recordCursor = 0;
+        if (!history_.read(cursor, record, &recordCursor)) {
+            break;
+        }
+        scanned++;
+        if (since != 0 && History::recordTimestamp(record) < since) {
+            continue;
+        }
+        addHistoryRecord_(records, recordCursor, record);
+        returned++;
+    }
+
+    uint32_t peekCursor = cursor;
+    History::Record peekRecord;
+    response["ok"] = true;
+    response["next"] = cursor;
+    response["more"] = history_.read(peekCursor, peekRecord);
+    sendJson_(req, response);
+}
+
+void NetworkApiServer::addHistoryRecord_(JsonArray records, const uint32_t cursor, const History::Record& record) {
+    JsonObject entry = records.add<JsonObject>();
+    entry["c"] = cursor;
+    entry["t"] = History::recordTimestamp(record);
+
+    if (History::recordType(record) == History::RecordType::Sample) {
+        const History::SampleRecord& sample = record.sample;
+        entry["k"] = "s";
+        entry["f"] = sample.flags;
+        entry["it"] = sample.intakeTempX10;
+        entry["ih"] = sample.intakeHumX10;
+        entry["pt"] = sample.plantTempX10;
+        entry["ph"] = sample.plantHumX10;
+        entry["sr"] = sample.soilRaw;
+        entry["id"] = sample.intakeDuty;
+        entry["ed"] = sample.exhaustDuty;
+        entry["ir"] = sample.intakeRpm;
+        entry["er"] = sample.exhaustRpm;
+        return;
+    }
+
+    const History::EventRecord& event = record.event;
+    entry["k"] = "e";
+    entry["e"] = historyEventName(event.kind);
+    switch (static_cast<History::EventKind>(event.kind)) {
+        case History::EventKind::Boot:
+            entry["a"] = event.data[0];
+            entry["m"] = static_cast<uint16_t>(event.data[1] | (event.data[2] << 8));
+            break;
+        case History::EventKind::TempRange:
+        case History::EventKind::HumidityRange:
+            entry["a"] = event.data[0];
+            entry["v"] = static_cast<int16_t>(event.data[1] | (event.data[2] << 8));
+            break;
+        case History::EventKind::Config: {
+            JsonArray config = entry["cfg"].to<JsonArray>();
+            for (uint8_t i = 0; i < 7; ++i) {
+                config.add(event.data[i]);
+            }
+            break;
+        }
+        case History::EventKind::WateringEnded:
+            break;
+        default:
+            entry["a"] = event.data[0];
+            break;
+    }
 }
 
 void NetworkApiServer::sendState_(httpd_req_t* req) {
@@ -416,6 +550,7 @@ void NetworkApiServer::buildStatePayload_(JsonDocument& doc) const {
     addSensors_(doc["sensors"].to<JsonObject>());
     addActuators_(doc["actuators"].to<JsonObject>());
     addErrors_(doc["errors"].to<JsonObject>());
+    addHistoryStats_(doc["history"].to<JsonObject>());
 }
 
 void NetworkApiServer::addSettings_(const JsonObject settings) const {
@@ -446,6 +581,9 @@ void NetworkApiServer::addSettings_(const JsonObject settings) const {
     JsonObject manualFan = settings["manual_fan"].to<JsonObject>();
     manualFan["intake_duty"] = farm_.manualFan.intakeDuty;
     manualFan["exhaust_duty"] = farm_.manualFan.exhaustDuty;
+
+    JsonObject fan = settings["fan"].to<JsonObject>();
+    fan["climate_fans"] = fanLayoutName(farm_.fanControl.climateFans);
 }
 
 void NetworkApiServer::addSensors_(const JsonObject sensors) const {
@@ -462,6 +600,8 @@ void NetworkApiServer::addSensors_(const JsonObject sensors) const {
     plant["humidity_pct"] = serialized(String(farm_.plantClimate.humidity, 2));
     plant["last_read_ms"] = farm_.plantClimate.lastReadAt;
     plant["last_ok_ms"] = farm_.plantClimate.lastSuccessfulReadAt;
+    plant["temp_range"] = farm_.plantRange.temperature;
+    plant["humidity_range"] = farm_.plantRange.humidity;
 
     JsonObject soil = sensors["soil"].to<JsonObject>();
     soil["valid"] = farm_.soilMoisture.isValid;
@@ -515,4 +655,17 @@ void NetworkApiServer::addErrors_(const JsonObject errors) const {
         jsonEntry["last_seen_unix"] = entry.lastSeenAt;
         jsonEntry["text"] = textBuffer;
     }
+}
+
+void NetworkApiServer::addHistoryStats_(const JsonObject history) const {
+    history["ready"] = history_.ready();
+    if (!history_.ready()) {
+        return;
+    }
+
+    const HistoryStore::Stats stats = history_.stats();
+    history["records"] = stats.records;
+    history["capacity"] = stats.capacity;
+    history["oldest_unix"] = stats.oldestTimestamp;
+    history["next"] = stats.nextCursor;
 }

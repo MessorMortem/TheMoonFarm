@@ -62,7 +62,8 @@ every `1000 ms`. Clients don't need to request it — this is push telemetry, no
   "settings": { "...": "see 4.1.1" },
   "sensors": { "...": "see 4.1.2" },
   "actuators": { "...": "see 4.1.3" },
-  "errors": { "...": "see 4.1.4" }
+  "errors": { "...": "see 4.1.4" },
+  "history": { "...": "see 4.1.5" }
 }
 ```
 
@@ -75,9 +76,16 @@ every `1000 ms`. Clients don't need to request it — this is push telemetry, no
   "temperature": { "ctrl": false, "min_c": 22, "max_c": 26 },
   "watering": { "enabled": false, "interval_min": 150, "duration_s": 3 },
   "soil": { "interval_s": 30, "threshold_raw": 3000, "delay_s": 300 },
-  "manual_fan": { "intake_duty": 30, "exhaust_duty": 30 }
+  "manual_fan": { "intake_duty": 30, "exhaust_duty": 30 },
+  "fan": { "climate_fans": "both" }
 }
 ```
+
+`fan.climate_fans` selects which fan(s) the temperature-driven algorithm may command while `temperature.ctrl` is on:
+`"both"` (default — both fans follow the algorithm), `"intake"` (only the intake fan is a climate fan; the exhaust fan
+becomes a *circulation* fan that always follows `manual_fan.exhaust_duty`), `"exhaust"` (mirror image). The fan that
+isn't a climate fan is never touched by temperature control. With `temperature.ctrl` off both fans are manual
+regardless. See `fan.target` in §4.1.3 for the resulting duties.
 
 `*_min`/`*_min_c`/`*_max_c` are user-configured targets; `light.*_min` are minutes-of-day (`0..1439`).
 
@@ -92,6 +100,13 @@ every `1000 ms`. Clients don't need to request it — this is push telemetry, no
 ```
 
 `last_read_ms`/`last_ok_ms` are device uptime (`millis()`), not wall-clock time.
+
+`plant` additionally carries `"temp_range"` and `"humidity_range"`: the *immediate* position of the plant-area reading
+against the configured control bounds, `-1` below min, `0` in range (or control disabled / reading not usable),
+`+1` above max. Unlike the `*OutOfRangePersistent` errors (§4.1.4) these flip as soon as the reading leaves the range —
+temperature at the bound (released 0.3 °C inside it), humidity once it is 2 % beyond a bound (the humidifier's own
+hysteresis routinely dips slightly past `min`; that isn't an excursion). Reflects the last good reading for up to 60 s
+after a failed DHT read, so one bad read doesn't flip it.
 
 #### 4.1.3 `actuators`
 
@@ -126,9 +141,25 @@ humidity control is disabled or a blocking diagnostic error is present) — see 
 }
 ```
 
+Error codes `6`/`7` (temperature) and `12`/`13` (humidity) latch only after the plant-area value has stayed out of
+range for **1 hour** continuously while the corresponding control loop is enabled; they clear as soon as it is back in
+range (or control is disabled). Use the history log (§4.6) to see shorter excursions and every raise/clear transition —
+`last_seen_unix` below is only the *first* detection.
+
 `last_seen_unix` is the first-detected timestamp for that error code, in Unix epoch seconds from the device's
 real-time clock — not overwritten when `present` toggles back to `true`. If the RTC was never set, it's a
 monotonically increasing value from an arbitrary start, not a meaningful calendar date.
+
+#### 4.1.5 `history`
+
+```json
+{ "ready": true, "records": 812, "capacity": 59330, "oldest_unix": 1758900000, "next": 1284 }
+```
+
+Summary of the on-device history log (§4.6). `ready: false` (other fields absent) means the device has no history
+partition — the log is disabled, everything else works. `records` is the number currently stored, `capacity` the ring
+size (oldest records are overwritten once full), `oldest_unix` the timestamp of the oldest stored sector, and `next`
+the cursor the next record will get — remember it and pass it as `from` later to fetch only what's new.
 
 ### 4.2 `write_setting_result`
 
@@ -166,6 +197,82 @@ Malformed JSON, or an unrecognized `"type"`, sent to an already-authenticated co
 { "type": "error", "message": "unknown_type" }
 ```
 
+### 4.6 `history`
+
+Reply to `get_history` (§5.4), unicast only.
+
+```json
+{
+  "type": "history",
+  "ok": true,
+  "records": [
+    { "c": 256, "t": 1758900000, "k": "e", "e": "boot", "a": 1, "m": 0 },
+    { "c": 257, "t": 1758900000, "k": "e", "e": "config", "cfg": [1, 22, 26, 1, 55, 65, 0] },
+    { "c": 258, "t": 1758900001, "k": "s", "f": 6168, "it": 231, "ih": 452, "pt": 245, "ph": 587, "sr": 1830,
+      "id": 30, "ed": 30, "ir": 1410, "er": 1395 },
+    { "c": 259, "t": 1758903700, "k": "e", "e": "temp_range", "a": 2, "v": 262 }
+  ],
+  "next": 260,
+  "more": false
+}
+```
+
+`ok: false, error: "history_unavailable"` if the device has no history partition. Otherwise:
+
+- `c` is the record's cursor (opaque, monotonic in write order — compare/sort by it, don't interpret it).
+- `t` is Unix time when the record was written. The clock can be corrected by NTP, so treat `t` as approximately
+  monotonic and sort by `t` (ties/regressions by `c`) if you draw a time axis. Nothing is logged until the device
+  clock has been set.
+- `k` is `"s"` (sample) or `"e"` (event).
+- `next` is the cursor to pass as `from` for the following page; `more` is `true` if that page would not be empty
+  right now. Page until `more` is `false`; later, resume from the same `next` to pick up newly written records.
+
+**Sample** (`k: "s"`) — a full telemetry snapshot. Temperatures/humidities are integer **tenths** (`231` = 23.1 °C /
+`%RH`); a sensor that was invalid at that moment reads `0` with its validity flag cleared. Fields: `it`/`ih` intake
+temp/humidity, `pt`/`ph` plant temp/humidity, `sr` soil raw ADC, `id`/`ed` intake/exhaust duty actually applied
+(after testing-mode override), `ir`/`er` fan RPM, `f` flag bitmask:
+
+| Bit | Value  | Meaning                                                   |
+|-----|--------|-----------------------------------------------------------|
+| 0   | 1      | pump relay active                                         |
+| 1   | 2      | humidifier relay active (after safety interlock)          |
+| 2   | 4      | lamp relay active                                         |
+| 3   | 8      | intake DHT valid                                          |
+| 4   | 16     | plant DHT valid                                           |
+| 5   | 32     | soil sensor valid                                         |
+| 6   | 64     | testing mode on                                           |
+| 7   | 128    | plant temperature below `temperature.min_c` (§4.1.2)      |
+| 8   | 256    | plant temperature above `temperature.max_c`               |
+| 9   | 512    | plant humidity below `humidity.min`                       |
+| 10  | 1024   | plant humidity above `humidity.max`                       |
+| 11  | 2048   | temperature control was enabled                           |
+| 12  | 4096   | humidity control was enabled                              |
+| 13  | 8192   | at least one error was present                            |
+
+Samples are written at an **adaptive rate**, not a fixed one: when a flag flips (relay, validity, range), when an
+analog value moves noticeably since the previous sample (0.5 °C, 2 %RH, 50 soil counts, 5 duty points), and otherwise
+as a heartbeat (every 5 min normally, every 60 s and with tighter change limits while anything is out of range or an
+error is present). So the spacing between samples varies — draw a sample-and-hold (step) line between them, don't
+assume a constant interval. Relay/boolean tracks should be rendered as steps from the flag bits.
+
+**Events** (`k: "e"`) — discrete transitions, `e` names the kind:
+
+| `e`                | Extra fields                                                                     |
+|--------------------|----------------------------------------------------------------------------------|
+| `boot`             | `a` = ESP reset reason (`esp_reset_reason()`), `m` = bitmask of errors present (bit N = code N) |
+| `error_raised`     | `a` = error code (§5.2)                                                          |
+| `error_cleared`    | `a` = error code                                                                 |
+| `testing_mode`     | `a` = `1` entered / `0` left                                                     |
+| `watering_started` | `a` = `1` schedule, `2` soil-dry trigger                                         |
+| `watering_ended`   | —                                                                                |
+| `temp_range`       | `a` = `0` back in range, `1` went below min, `2` went above max; `v` = plant temp, tenths |
+| `humidity_range`   | same as `temp_range`, `v` = plant humidity, tenths                               |
+| `config`           | `cfg` = `[temp_ctrl, temp_min, temp_max, hum_ctrl, hum_min, hum_max, fan_layout]` (`fan_layout`: 0 both, 1 intake, 2 exhaust) — written at boot and whenever any of these change, so the bounds in force at any past time can be reconstructed (draw threshold bands/excursion windows from `config` + `temp_range`/`humidity_range` events) |
+
+`error_raised`/`error_cleared` are logged on every `present` transition regardless of who caused it (controller,
+NTP, a client's `clear_errors`, the LCD), unlike `errors.entries[].last_seen_unix` which only keeps the first
+detection.
+
 ## 5. Client → Server Messages
 
 ### 5.1 `write_setting`
@@ -195,6 +302,7 @@ regardless. Writable keys and their ranges:
 | `soil.delay_s`             | uint16        | `0..65535`               |
 | `manual_fan.intake_duty`   | uint8         | `0..100`                 |
 | `manual_fan.exhaust_duty`  | uint8         | `0..100`                 |
+| `fan.climate_fans`         | enum          | `"both"`, `"intake"`, `"exhaust"` (also `0`/`1`/`2`) |
 
 `humidity.min`/`humidity.max` and `temperature.min_c`/`temperature.max_c` auto-normalize: raising `min` above the
 current `max` also raises `max` to match (and the reverse for lowering `max` below `min`).
@@ -212,18 +320,40 @@ value).
 
 - `"all"`: clears the entire error log (history and all entries).
 - `"present"`: sets `present=false` on every existing entry, keeps history.
-- `"code"`: sets `present=false` on one entry, by `ErrorCode` number (`1..11`; `0`/`None` is invalid). Errors:
+- `"code"`: sets `present=false` on one entry, by `ErrorCode` number (`1..13`; `0`/`None` is invalid). Errors:
   `invalid_error_code`, `error_code_not_found`, or `unknown_action` for an unrecognized `action`.
 
 Valid codes: `1` DhtIntakeReadFailed, `2` DhtPlantReadFailed, `3` DhtIntakeImplausible, `4` DhtPlantImplausible,
 `5` HumidifierUnderperformance, `6` TemperatureLowOutOfRangePersistent, `7` TemperatureHighOutOfRangePersistent,
-`8` FanIntakeCannotStop, `9` FanExhaustCannotStop, `10` NtpSyncFailed, `11` WateringPumpOverrun.
+`8` FanIntakeCannotStop, `9` FanExhaustCannotStop, `10` NtpSyncFailed, `11` WateringPumpOverrun,
+`12` HumidityLowOutOfRangePersistent, `13` HumidityHighOutOfRangePersistent.
 
 ### 5.3 `ping`
 
 ```json
 { "type": "ping" }
 ```
+
+### 5.4 `get_history`
+
+```json
+{ "type": "get_history" }
+{ "type": "get_history", "from": 260, "limit": 64 }
+{ "type": "get_history", "since_unix": 1758900000 }
+```
+
+Reads the on-device history log (§4.6) in pages. All fields optional:
+
+- `from` — cursor to start at, inclusive (a previous reply's `next`, or `history.next` from `state`). Omitted or `0`
+  starts at the oldest record; a cursor pointing at already-overwritten data snaps forward to the oldest surviving one.
+- `since_unix` — only return records with `t >= since_unix`. Used to find the starting point when `from` is omitted;
+  combined with `from` it just filters. A call may return fewer records than `limit` (even zero) with `more: true`
+  while the device is still skipping older records — keep following `next`.
+- `limit` — max records per page, default `40`, max `64` (larger pages would put too much pressure on device RAM).
+
+To load "the last 24 h" for a chart: `{"type":"get_history","since_unix":<now-86400>}` and follow `next` while `more`.
+To stay live afterwards, keep the last `next` and re-request from it every so often (or when `history.next` in the
+periodic `state` broadcast differs from yours) instead of re-downloading everything.
 
 ## 6. Client Implementation Notes
 
