@@ -29,9 +29,16 @@ export function ErrorsCard({ errors, onClear }: { errors: Errors; onClear: Clear
   const activeCount = errors.entries.filter((entry) => entry.present).length;
   const [confirmAll, setConfirmAll] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
 
+  // Buttons lock while a request is in flight so a double click can't send it twice.
   const run = async (action: 'all' | 'present' | 'code', code?: number) => {
-    if (!(await onClear(action, code))) setFailed(true);
+    setBusy(true);
+    try {
+      if (!(await onClear(action, code))) setFailed(true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -73,7 +80,7 @@ export function ErrorsCard({ errors, onClear }: { errors: Errors; onClear: Clear
                 </Stack>
                 {entry.present && (
                   <Tooltip title="Mark resolved (keeps it in the log)">
-                    <IconButton size="small" aria-label={`Mark error ${entry.code} resolved`} onClick={() => void run('code', entry.code)}>
+                    <IconButton size="small" disabled={busy} aria-label={`Mark error ${entry.code} resolved`} onClick={() => void run('code', entry.code)}>
                       <DoneIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
@@ -89,10 +96,10 @@ export function ErrorsCard({ errors, onClear }: { errors: Errors; onClear: Clear
           </Typography>
           {errors.entries.length > 0 && (
             <Stack direction="row" spacing={1}>
-              <Button size="small" disabled={activeCount === 0} onClick={() => void run('present')}>
+              <Button size="small" disabled={activeCount === 0 || busy} onClick={() => void run('present')}>
                 Mark all resolved
               </Button>
-              <Button size="small" color="error" onClick={() => setConfirmAll(true)}>
+              <Button size="small" color="error" disabled={busy} onClick={() => setConfirmAll(true)}>
                 Clear log
               </Button>
             </Stack>

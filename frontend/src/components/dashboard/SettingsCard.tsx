@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { createContext, useCallback, useContext, useState } from 'react';
 import Box from '@mui/material/Box';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
@@ -12,11 +12,21 @@ import InputAdornment from '@mui/material/InputAdornment';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Snackbar from '@mui/material/Snackbar';
 import Alert from '@mui/material/Alert';
+import CircularProgress from '@mui/material/CircularProgress';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import ToggleButton from '@mui/material/ToggleButton';
+import { useOptimisticSetting } from '../../hooks/useOptimisticSetting';
 import type { ClimateFansLayout, SettingValue, Settings, WritableSettingKey } from '../../api/types';
 
 export type WriteSetting = (key: WritableSettingKey, value: SettingValue) => Promise<boolean>;
+
+// True while any write from this page is in flight: every control is locked for that time, so two overlapping edits
+// can't race each other (the device applies them in order, but the optimistic display would get confusing).
+const BusyContext = createContext(false);
+
+function PendingSpinner({ pending }: { pending: boolean }) {
+  return pending ? <CircularProgress size={14} thickness={5} aria-label="Sending" /> : null;
+}
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -28,8 +38,8 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 // Integer field: keeps a local draft while typing and writes on blur / Enter only if the draft is valid and
-// changed. An out-of-range draft is flagged instead of being sent (the device would reject it anyway), and the
-// field re-syncs to the device value whenever the device state changes underneath it.
+// changed. An out-of-range draft is flagged instead of being sent (the device would reject it anyway). The draft
+// stays as typed while the command is in flight and is reset to the device value if the write is rejected.
 function NumberField({
   label,
   unit,
@@ -39,7 +49,6 @@ function NumberField({
   settingKey,
   onWrite,
   helper,
-  disabled,
 }: {
   label: string;
   unit?: string;
@@ -49,10 +58,11 @@ function NumberField({
   settingKey: WritableSettingKey;
   onWrite: WriteSetting;
   helper?: string;
-  disabled?: boolean;
 }) {
+  const busy = useContext(BusyContext);
   const [draft, setDraft] = useState(String(value));
   const [seen, setSeen] = useState(value);
+  const [pending, setPending] = useState(false);
   if (seen !== value) {
     setSeen(value);
     setDraft(String(value));
@@ -66,7 +76,12 @@ function NumberField({
       setDraft(String(value));
       return;
     }
-    if (parsed !== value) void onWrite(settingKey, parsed).then((ok) => !ok && setDraft(String(value)));
+    if (parsed === value) return;
+    setPending(true);
+    void onWrite(settingKey, parsed).then((ok) => {
+      setPending(false);
+      if (!ok) setDraft(String(value));
+    });
   };
 
   return (
@@ -74,7 +89,7 @@ function NumberField({
       size="small"
       label={label}
       value={draft}
-      disabled={disabled}
+      disabled={busy}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
@@ -82,7 +97,13 @@ function NumberField({
       helperText={!valid ? `Whole number ${min}–${max}` : helper}
       slotProps={{
         htmlInput: { inputMode: 'numeric' },
-        input: { endAdornment: unit ? <InputAdornment position="end">{unit}</InputAdornment> : undefined },
+        input: {
+          endAdornment: (
+            <InputAdornment position="end">
+              {pending ? <CircularProgress size={14} thickness={5} /> : unit}
+            </InputAdornment>
+          ),
+        },
       }}
       sx={{ flex: 1, minWidth: 110 }}
     />
@@ -104,17 +125,25 @@ function TimeField({
   settingKey: WritableSettingKey;
   onWrite: WriteSetting;
 }) {
+  const busy = useContext(BusyContext);
+  const save = useCallback((next: number) => onWrite(settingKey, next), [onWrite, settingKey]);
+  const { value: shown, pending, commit } = useOptimisticSetting(value, save);
+
   return (
     <TextField
       size="small"
       type="time"
       label={label}
-      value={minutesToTime(value)}
+      value={minutesToTime(shown)}
+      disabled={busy}
       onChange={(e) => {
         const [h, m] = e.target.value.split(':').map(Number);
-        if (Number.isInteger(h) && Number.isInteger(m) && h * 60 + m !== value) void onWrite(settingKey, h * 60 + m);
+        if (Number.isInteger(h) && Number.isInteger(m) && h * 60 + m !== shown) void commit(h * 60 + m);
       }}
-      slotProps={{ inputLabel: { shrink: true } }}
+      slotProps={{
+        inputLabel: { shrink: true },
+        input: { endAdornment: pending ? <CircularProgress size={14} thickness={5} /> : undefined },
+      }}
       sx={{ flex: 1 }}
     />
   );
@@ -131,11 +160,41 @@ function ToggleRow({
   settingKey: WritableSettingKey;
   onWrite: WriteSetting;
 }) {
+  const busy = useContext(BusyContext);
+  const save = useCallback((next: boolean) => onWrite(settingKey, next), [onWrite, settingKey]);
+  const { value, pending, commit } = useOptimisticSetting(checked, save);
+
   return (
-    <FormControlLabel
-      control={<Switch size="small" checked={checked} onChange={(e) => void onWrite(settingKey, e.target.checked)} />}
-      label={label}
-    />
+    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+      <FormControlLabel
+        control={<Switch size="small" checked={value} disabled={busy} onChange={(e) => void commit(e.target.checked)} />}
+        label={label}
+      />
+      <PendingSpinner pending={pending} />
+    </Stack>
+  );
+}
+
+function LayoutPicker({ value, onWrite }: { value: ClimateFansLayout; onWrite: WriteSetting }) {
+  const busy = useContext(BusyContext);
+  const save = useCallback((next: ClimateFansLayout) => onWrite('fan.climate_fans', next), [onWrite]);
+  const { value: shown, pending, commit } = useOptimisticSetting(value, save);
+
+  return (
+    <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
+      <ToggleButtonGroup
+        size="small"
+        exclusive
+        disabled={busy}
+        value={shown}
+        onChange={(_event, next: ClimateFansLayout | null) => next && next !== shown && void commit(next)}
+      >
+        <ToggleButton value="both">Both</ToggleButton>
+        <ToggleButton value="intake">Intake</ToggleButton>
+        <ToggleButton value="exhaust">Exhaust</ToggleButton>
+      </ToggleButtonGroup>
+      <PendingSpinner pending={pending} />
+    </Stack>
   );
 }
 
@@ -150,12 +209,13 @@ function DutySlider({
   settingKey: WritableSettingKey;
   onWrite: WriteSetting;
 }) {
-  const [draft, setDraft] = useState(value);
-  const [seen, setSeen] = useState(value);
-  if (seen !== value) {
-    setSeen(value);
-    setDraft(value);
-  }
+  const busy = useContext(BusyContext);
+  const save = useCallback((next: number) => onWrite(settingKey, next), [onWrite, settingKey]);
+  const { value: shown, pending, commit } = useOptimisticSetting(value, save);
+  // While dragging, the slider follows the pointer; once released it holds the optimistic value.
+  const [dragging, setDragging] = useState<number | null>(null);
+  const display = dragging ?? shown;
+
   return (
     <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
       <Typography variant="body2" color="text.secondary" sx={{ width: 64 }}>
@@ -165,13 +225,20 @@ function DutySlider({
         size="small"
         min={0}
         max={100}
-        value={draft}
-        onChange={(_e, v) => setDraft(v)}
-        onChangeCommitted={(_e, v) => v !== value && void onWrite(settingKey, v)}
+        value={display}
+        disabled={busy}
+        onChange={(_e, v) => setDragging(v)}
+        onChangeCommitted={(_e, v) => {
+          setDragging(null);
+          if (v !== shown) void commit(v);
+        }}
       />
-      <Typography variant="body2" sx={{ width: 44, textAlign: 'right', fontWeight: 600 }}>
-        {draft}%
-      </Typography>
+      <Stack direction="row" spacing={0.75} sx={{ width: 60, justifyContent: 'flex-end', alignItems: 'center' }}>
+        <PendingSpinner pending={pending} />
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          {display}%
+        </Typography>
+      </Stack>
     </Stack>
   );
 }
@@ -196,16 +263,26 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
 // small forms instead of one long column. Every control writes on its own (see the field components above).
 export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrite: WriteSetting }) {
   const [failed, setFailed] = useState<string | null>(null);
+  const [inFlight, setInFlight] = useState(0);
 
-  // Every write goes through here so a device-side rejection surfaces once, in one place.
-  const write: WriteSetting = async (key, value) => {
-    const ok = await onWrite(key, value);
-    if (!ok) setFailed(`Device rejected ${key} = ${String(value)}`);
-    return ok;
-  };
+  // Every write goes through here: it locks the page while in flight and surfaces a rejection once, in one place
+  // (the control that sent it rolls its own value back).
+  const write: WriteSetting = useCallback(
+    async (key, value) => {
+      setInFlight((n) => n + 1);
+      try {
+        const ok = await onWrite(key, value);
+        if (!ok) setFailed(`Device rejected ${key} = ${String(value)}`);
+        return ok;
+      } finally {
+        setInFlight((n) => n - 1);
+      }
+    },
+    [onWrite],
+  );
 
   return (
-    <>
+    <BusyContext.Provider value={inFlight > 0}>
       <Box sx={{ columnCount: { xs: 1, md: 2 }, columnGap: 3 }}>
         <Group title="Light">
           <Section title="Schedule">
@@ -267,16 +344,7 @@ export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrit
             <>
               <Divider />
               <Section title="Climate fan layout">
-                <ToggleButtonGroup
-                  size="small"
-                  exclusive
-                  value={settings.fan.climate_fans}
-                  onChange={(_event, value: ClimateFansLayout | null) => value && void write('fan.climate_fans', value)}
-                >
-                  <ToggleButton value="both">Both</ToggleButton>
-                  <ToggleButton value="intake">Intake</ToggleButton>
-                  <ToggleButton value="exhaust">Exhaust</ToggleButton>
-                </ToggleButtonGroup>
+                <LayoutPicker value={settings.fan.climate_fans} onWrite={write} />
                 <Typography variant="caption" color="text.secondary">
                   {settings.temperature.ctrl
                     ? 'The fan not selected here becomes a manual circulation fan (manual duty applies to it).'
@@ -292,6 +360,6 @@ export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrit
           {failed}
         </Alert>
       </Snackbar>
-    </>
+    </BusyContext.Provider>
   );
 }
