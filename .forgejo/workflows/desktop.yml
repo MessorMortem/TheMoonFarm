@@ -79,5 +79,6 @@ jobs:
           fi
           for f in release/*.exe release/*.AppImage; do
             [ -f "$f" ] || continue
-            curl -fsS -X POST -H "Authorization: token $TOKEN" -F "attachment=@$f" "$API/releases/$id/assets?name=$(basename "$f")"
+            name=$(basename "$f" | sed 's/ /%20/g')
+            curl -fsS -X POST -H "Authorization: token $TOKEN" -F "attachment=@$f" "$API/releases/$id/assets?name=$name"
           done

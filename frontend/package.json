@@ -77,7 +77,13 @@
         "provider": "generic",
         "url": "https://updates.invalid/themoonfarm"
       }
-    ]
+    ],
+    "nsis": {
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.${ext}"
+    }
   },
   "productName": "TheMoonFarm",
   "repository": {
