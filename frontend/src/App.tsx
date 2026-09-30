@@ -46,15 +46,21 @@ function App() {
   useEffect(() => {
     // A saved/selected controller always wins, in dev or prod - only fall back to mock data (dev only,
     // so there's something to look at without hardware nearby) when nothing real is configured yet.
+    let cancelled = false;
     if (activeController) {
       // In the desktop app the certificate pin has to be registered before the socket is opened.
       const pin = window.moonfarm?.setPinnedCert(activeController.host, activeController.certPem ?? '') ?? Promise.resolve();
-      void pin.then(() => connectLive(activeController));
+      void pin.then(() => {
+        if (!cancelled) connectLive(activeController);
+      });
     } else if (import.meta.env.DEV) {
       startMock('live-capture');
     } else {
       disconnect();
     }
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeController?.id, activeController?.host, activeController?.port, activeController?.token, activeController?.certPem]);
 
@@ -111,9 +117,15 @@ function App() {
               </Stack>
             )}
             {tab === 'settings' && <SettingsCard settings={state.settings} onWrite={writeSetting} />}
-            {tab === 'history' && (
-              <HistoryPanel key={state.clock?.epoch ?? 'legacy'} sendGetHistory={sendGetHistory} historySummary={state.history} />
-            )}
+            {/* Stays mounted while another tab is showing, so history keeps loading and tailing in the background and
+                is already there (with its zoom and filters) when the tab is opened again. */}
+            <Box sx={{ display: tab === 'history' ? 'block' : 'none' }}>
+              <HistoryPanel
+                key={`${activeController?.id ?? 'none'}:${state.clock?.epoch ?? 'legacy'}`}
+                sendGetHistory={sendGetHistory}
+                historySummary={state.history}
+              />
+            </Box>
           </>
         )}
       </Container>

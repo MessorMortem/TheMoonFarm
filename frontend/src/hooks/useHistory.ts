@@ -25,13 +25,22 @@ export function useHistory(
   const loadingRef = useRef(false);
 
   const loadedHoursRef = useRef(0);
+  const recordsRef = useRef<HistoryRecord[]>([]);
+  const lastAttemptAtRef = useRef(0);
+  useEffect(() => {
+    recordsRef.current = records;
+  }, [records]);
 
   const loadAll = useCallback(async (windowHours: number) => {
     if (loadingRef.current) return;
     loadedHoursRef.current = windowHours;
     loadingRef.current = true;
+    lastAttemptAtRef.current = Date.now();
     setLoading(true);
     setError(null);
+
+    // Widening the window only needs what is older than what we already hold: stop paging as soon as we reach it.
+    const knownMin = recordsRef.current.length > 0 ? recordsRef.current[0].c : null;
 
     const sinceUnix = msToDeviceSeconds(Date.now()) - windowHours * 3600;
     let all: HistoryRecord[] = [];
@@ -48,12 +57,16 @@ export function useHistory(
         break;
       }
       all = all.concat(reply.records);
-      lastLoadedNextRef.current = reply.next;
+      if (knownMin !== null && reply.records.some((r) => r.c >= knownMin)) {
+        // Caught up with what we hold; the live tail below owns everything newer.
+        break;
+      }
+      if (knownMin === null) lastLoadedNextRef.current = reply.next;
       more = reply.more;
       request = { from: reply.next, limit: PAGE_LIMIT };
     }
 
-    setRecords(dedupSort(all));
+    setRecords((prev) => dedupSort(prev.concat(all)));
     setLoading(false);
     loadingRef.current = false;
   }, [sendGetHistory]);
@@ -105,6 +118,15 @@ export function useHistory(
       cancelled = true;
     };
   }, [summaryReady, summaryNext, sendGetHistory]);
+
+  // A failed load (connection dropped mid-way, controller busy) heals itself: the next `state` broadcast means the
+  // link is back, so retry - at most every 10 s.
+  const failed = error !== null;
+  useEffect(() => {
+    if (!failed || !summaryReady || loadingRef.current) return;
+    if (Date.now() - lastAttemptAtRef.current < 10_000) return;
+    void loadAll(Math.max(hours, loadedHoursRef.current));
+  }, [failed, summaryReady, summaryNext, hours, loadAll]);
 
   const reload = useCallback(() => loadAll(Math.max(hours, loadedHoursRef.current)), [loadAll, hours]);
 

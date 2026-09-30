@@ -2,7 +2,7 @@
 // self-signed certificate, which a browser can only reach after a manual exception. Here the user supplies the
 // controller's certificate (secrets_cert.pem) and we accept exactly that certificate for that host - pinning,
 // not "accept anything".
-const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell, session } = require('electron');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const dgram = require('node:dgram');
@@ -24,6 +24,18 @@ ipcMain.handle('moonfarm:set-pinned-cert', (_event, host, pem) => {
   if (typeof host !== 'string' || !host) return;
   if (typeof pem === 'string' && pem.trim()) pinnedCerts.set(host.toLowerCase(), normalizePem(pem));
   else pinnedCerts.delete(host.toLowerCase());
+});
+
+// Chromium caches DNS results (including failures) and keeps pooled sockets bound to the network they were opened on.
+// After the machine moves to another network (or the controller's address changed) a retry would otherwise keep
+// hitting the stale entry - the renderer asks for a clean slate before it retries.
+ipcMain.handle('moonfarm:reset-network', async () => {
+  try {
+    await session.defaultSession.clearHostResolverCache();
+    await session.defaultSession.closeAllConnections();
+  } catch {
+    // best effort
+  }
 });
 
 // Fires for every connection whose certificate fails normal validation (self-signed, wrong host name). Accept it only
@@ -60,8 +72,10 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1280,
     height: 860,
-    minWidth: 720,
-    minHeight: 600,
+    // Supported window range: 800x560 minimum, 1280x860 default; anything larger is just more room (the content is
+    // capped at the `lg` container width and centred).
+    minWidth: 800,
+    minHeight: 560,
     backgroundColor: '#0b0f0d',
     title: 'TheMoonFarm',
     ...(isMac

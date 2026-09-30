@@ -33,6 +33,13 @@ const LIVE_CAPTURE_INTERVAL_MS = 1000;
 // Backoff between automatic reconnect attempts (seconds), last value repeats. The controller needs several seconds
 // per TLS handshake, so hammering it every 3 s just keeps its few session slots busy.
 const RECONNECT_DELAYS_S = [3, 5, 10, 15];
+// A socket that never opens (e.g. the host is on a network we just left: SYN goes nowhere) fires no event for a
+// minute or more; give up on it and retry instead of sitting in "Connecting" forever.
+const CONNECT_TIMEOUT_MS = 20_000;
+// The controller broadcasts `state` every second. Silence for this long means the link is dead even though the socket
+// still looks open (half-open TCP after switching Wi-Fi networks, sleep/wake) - drop it and reconnect.
+const STALE_LINK_MS = 10_000;
+const WATCHDOG_TICK_MS = 1_000;
 
 // Shown by the connection panel: which automatic attempt is pending and when it fires.
 export interface RetryInfo {
@@ -64,6 +71,27 @@ export function useDeviceState() {
   const pendingWriteResolvers = useRef<((result: WriteSettingResult) => void)[]>([]);
   const pendingClearResolvers = useRef<((result: ClearErrorsResult) => void)[]>([]);
   const pendingHistoryResolvers = useRef<((result: HistoryReply) => void)[]>([]);
+  const watchdogRef = useRef<number | null>(null);
+  const lastMessageAtRef = useRef(0);
+  const connectStartedAtRef = useRef(0);
+
+  // Replies are matched to requests purely by order, so requests left over from a dead socket would swallow the
+  // replies of the next one. Settle everything outstanding whenever a socket goes away.
+  const failPending = useCallback(() => {
+    for (const resolve of pendingWriteResolvers.current.splice(0))
+      resolve({ type: 'write_setting_result', ok: false, error: 'invalid_setting_or_value' });
+    for (const resolve of pendingClearResolvers.current.splice(0))
+      resolve({ type: 'clear_errors_result', ok: false, error: 'unknown_action' });
+    for (const resolve of pendingHistoryResolvers.current.splice(0))
+      resolve({ type: 'history', ok: false, error: 'history_unavailable', records: [], next: 0, more: false });
+  }, []);
+
+  const stopWatchdog = useCallback(() => {
+    if (watchdogRef.current !== null) {
+      window.clearInterval(watchdogRef.current);
+      watchdogRef.current = null;
+    }
+  }, []);
 
   const stopMock = useCallback(() => {
     if (mockTimerRef.current !== null) {
@@ -87,24 +115,29 @@ export function useDeviceState() {
   const disconnect = useCallback(() => {
     lastCredentialsRef.current = null;
     stopReconnectTimer();
+    stopWatchdog();
     stopMock();
     wsRef.current?.close();
     wsRef.current = null;
+    failPending();
     setMockScenarioId(null);
     setStatus('idle');
     setState(null);
-  }, [stopMock, stopReconnectTimer]);
+  }, [stopMock, stopReconnectTimer, stopWatchdog, failPending]);
 
   const startMock = useCallback(
     (scenarioId: MockScenarioId) => {
       lastCredentialsRef.current = null;
       stopReconnectTimer();
+      stopWatchdog();
       stopMock();
       wsRef.current?.close();
       wsRef.current = null;
+      failPending();
       setLastError(null);
       setClockEpoch('legacy-local'); // mock messages carry no `clock` field
       setMockScenarioId(scenarioId);
+      statusRef.current = 'mock'; // synchronously: children mounting on the first mock state already query history
       setStatus('mock');
 
       if (scenarioId === 'live-capture') {
@@ -118,14 +151,18 @@ export function useDeviceState() {
         setState(getStaticScenario(scenarioId));
       }
     },
-    [stopMock, stopReconnectTimer],
+    [stopMock, stopReconnectTimer, stopWatchdog, failPending],
   );
 
   const connectLive = useCallback(
     (credentials: DeviceCredentials, isRetry = false) => {
       stopReconnectTimer();
+      stopWatchdog();
       stopMock();
-      wsRef.current?.close();
+      const previous = wsRef.current;
+      wsRef.current = null; // detach first so the old socket's late events are ignored
+      previous?.close();
+      failPending();
       // A fresh connect (new/edited controller) starts the backoff over; a retry keeps counting.
       if (!isRetry) attemptRef.current = 0;
       lastCredentialsRef.current = credentials;
@@ -136,6 +173,51 @@ export function useDeviceState() {
 
       const ws = new WebSocket(`wss://${credentials.host}:${credentials.port}/ws`);
       wsRef.current = ws;
+      connectStartedAtRef.current = Date.now();
+      lastMessageAtRef.current = 0;
+
+      // Single place that reacts to a dead link, whether the socket reported it (`onclose`) or the watchdog
+      // noticed it: tear the socket down and schedule the next automatic attempt.
+      const handleLost = () => {
+        if (wsRef.current !== ws) return;
+        wsRef.current = null;
+        stopWatchdog();
+        try {
+          ws.close();
+        } catch {
+          // already closed
+        }
+        failPending();
+        void window.moonfarm?.resetNetwork();
+        setStatus((current) => (current === 'auth_failed' ? current : 'disconnected'));
+
+        // A wrong token isn't going to fix itself on retry, and a deliberate disconnect() already cleared
+        // lastCredentialsRef, so neither reschedules here.
+        if (!wasAuthFailedRef.current && lastCredentialsRef.current) {
+          const credentialsToRetry = lastCredentialsRef.current;
+          const attempt = attemptRef.current + 1;
+          attemptRef.current = attempt;
+          const delayMs = RECONNECT_DELAYS_S[Math.min(attempt - 1, RECONNECT_DELAYS_S.length - 1)] * 1000;
+          setRetry({ attempt, at: Date.now() + delayMs });
+          reconnectTimerRef.current = window.setTimeout(() => {
+            connectLiveRef.current(credentialsToRetry, true);
+          }, delayMs);
+        }
+      };
+
+      watchdogRef.current = window.setInterval(() => {
+        if (wsRef.current !== ws) return;
+        const now = Date.now();
+        if (lastMessageAtRef.current === 0) {
+          if (now - connectStartedAtRef.current > CONNECT_TIMEOUT_MS) {
+            setLastError('Connection timed out - is the controller reachable on this network?');
+            handleLost();
+          }
+        } else if (now - lastMessageAtRef.current > STALE_LINK_MS) {
+          setLastError('Connection lost - no data from the controller');
+          handleLost();
+        }
+      }, WATCHDOG_TICK_MS);
 
       ws.onopen = () => {
         if (wsRef.current !== ws) return;
@@ -144,6 +226,7 @@ export function useDeviceState() {
 
       ws.onmessage = (event) => {
         if (wsRef.current !== ws) return;
+        lastMessageAtRef.current = Date.now();
         let msg: ServerMessage;
         try {
           msg = JSON.parse(event.data as string) as ServerMessage;
@@ -184,28 +267,9 @@ export function useDeviceState() {
         setLastError('WebSocket connection error');
       };
 
-      ws.onclose = () => {
-        // A stale/superseded socket (we've already moved on to a different connectLive/disconnect call)
-        // - its close is expected housekeeping, not something to react to or reconnect from.
-        if (wsRef.current !== ws) return;
-        wsRef.current = null;
-        setStatus((current) => (current === 'auth_failed' ? current : 'disconnected'));
-
-        // Auto-reconnect after an unexpected drop - a wrong token isn't going to fix itself on retry,
-        // and a deliberate disconnect() already cleared lastCredentialsRef, so neither reschedules here.
-        if (!wasAuthFailedRef.current && lastCredentialsRef.current) {
-          const credentialsToRetry = lastCredentialsRef.current;
-          const attempt = attemptRef.current + 1;
-          attemptRef.current = attempt;
-          const delayMs = RECONNECT_DELAYS_S[Math.min(attempt - 1, RECONNECT_DELAYS_S.length - 1)] * 1000;
-          setRetry({ attempt, at: Date.now() + delayMs });
-          reconnectTimerRef.current = window.setTimeout(() => {
-            connectLiveRef.current(credentialsToRetry, true);
-          }, delayMs);
-        }
-      };
+      ws.onclose = handleLost;
     },
-    [stopMock, stopReconnectTimer],
+    [stopMock, stopReconnectTimer, stopWatchdog, failPending],
   );
   useEffect(() => {
     connectLiveRef.current = connectLive;
@@ -213,6 +277,21 @@ export function useDeviceState() {
 
   const retryNow = useCallback(() => {
     if (lastCredentialsRef.current) connectLiveRef.current(lastCredentialsRef.current, true);
+  }, []);
+
+  // The OS says a network came up (or we woke from sleep): whatever we were waiting on is obsolete, so reconnect right
+  // away with a fresh backoff instead of sitting out the remaining delay - or a socket bound to the old network.
+  useEffect(() => {
+    const onOnline = () => {
+      const credentials = lastCredentialsRef.current;
+      if (!credentials || statusRef.current === 'mock' || statusRef.current === 'auth_failed') return;
+      attemptRef.current = 0;
+      const reconnect = () => connectLiveRef.current(credentials, true);
+      if (window.moonfarm) void window.moonfarm.resetNetwork().then(reconnect, reconnect);
+      else reconnect();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
   }, []);
 
   const sendWriteSetting = useCallback((key: WritableSettingKey, value: SettingValue) => {
@@ -271,9 +350,10 @@ export function useDeviceState() {
     return () => {
       stopMock();
       stopReconnectTimer();
+      stopWatchdog();
       wsRef.current?.close();
     };
-  }, [stopMock, stopReconnectTimer]);
+  }, [stopMock, stopReconnectTimer, stopWatchdog]);
 
   return {
     status,
