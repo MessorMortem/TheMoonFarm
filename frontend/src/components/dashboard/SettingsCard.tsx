@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import Box from '@mui/material/Box';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
@@ -121,9 +121,13 @@ function NumberField({
   );
 }
 
-// Time of day as minutes since midnight. Uses MUI's clock picker (24 h). The value is only sent once the user is done
-// - picker confirmed, or the field left / Enter pressed - never per typed digit: typing "12" passes through "01", which
-// must not be saved (and must not rebuild the field under the cursor).
+// Time of day as minutes since midnight, edited with MUI's clock picker (24 h).
+//
+// The field is uncontrolled while the user edits: keystrokes only land in `draftRef`, nothing re-renders per digit
+// (typing "12" passes through "01", which must neither be saved nor rebuild the field under the cursor). The value is
+// committed once editing is over - focus leaves the field, Enter, or OK in the clock - and, as a safety net, when the
+// screen unmounts with an unsaved edit (e.g. switching tabs). `key` remounts the field only when the value it shows
+// really changed (a commit, a rejection rolling back, the device changing it), never while the user is inside it.
 function TimeField({
   label,
   value,
@@ -139,48 +143,65 @@ function TimeField({
   const save = useCallback((next: number) => onWrite(settingKey, next), [onWrite, settingKey]);
   const { value: shown, commit } = useOptimisticSetting(value, save);
   const toDayjs = (minutes: number) => dayjs().startOf('day').add(minutes, 'minute');
-  const [draft, setDraft] = useState<Dayjs | null>(() => toDayjs(shown));
-  const [editing, setEditing] = useState(false);
-  const [seen, setSeen] = useState(shown);
-  // Follow the device/optimistic value unless the user is in the middle of editing.
-  if (seen !== shown && !editing) {
-    setSeen(shown);
-    setDraft(toDayjs(shown));
-  }
 
-  const finish = (next: Dayjs | null) => {
-    setEditing(false);
-    if (!next || !next.isValid()) {
-      setDraft(toDayjs(shown));
-      return;
-    }
+  const draftRef = useRef<Dayjs | null>(null);
+  const shownRef = useRef(shown);
+  const commitRef = useRef(commit);
+  useEffect(() => {
+    shownRef.current = shown;
+    commitRef.current = commit;
+  });
+
+  const [editing, setEditing] = useState(false);
+  const [syncedTo, setSyncedTo] = useState(shown);
+  if (!editing && syncedTo !== shown) setSyncedTo(shown);
+
+  const flush = useCallback(() => {
+    const next = draftRef.current;
+    draftRef.current = null;
+    if (!next || !next.isValid()) return;
     const minutes = next.hour() * 60 + next.minute();
-    if (minutes !== shown) void commit(minutes);
+    if (minutes !== shownRef.current) void commitRef.current(minutes);
+  }, []);
+  useEffect(() => () => flush(), [flush]);
+
+  const finish = () => {
+    setEditing(false);
+    flush();
   };
 
   return (
     <DesktopTimePicker
+      key={syncedTo}
       label={label}
       ampm={false}
       // Analog clock in the popup (the desktop default is a plain list of numbers); the field stays typeable.
       viewRenderers={{ hours: renderTimeViewClock, minutes: renderTimeViewClock }}
-      value={draft}
+      defaultValue={toDayjs(syncedTo)}
       readOnly={busy}
       onChange={(next) => {
-        setEditing(true);
-        setDraft(next);
+        draftRef.current = next;
       }}
-      onAccept={finish}
-      onClose={() => finish(draft)}
+      // Not onAccept: for typing in the field MUI fires it on every valid value, i.e. after each digit. The clock's OK
+      // (or Cancel) closes the popup, which is the moment to commit.
+      onOpen={() => setEditing(true)}
+      onClose={() => finish()}
       slotProps={{
         textField: {
           size: 'small',
-          // Focus moving between the hour and minute parts of this same field is not "done" yet.
+          onFocus: () => setEditing(true),
+          // Moving between the hour and minute parts of this field briefly reports focus as lost (no related target), so
+          // decide on the next tick: only if focus really is outside the field (and its popup) is editing over.
           onBlur: (e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) finish(draft);
+            const root = e.currentTarget;
+            window.setTimeout(() => {
+              const active = document.activeElement;
+              if (active && (root.contains(active) || active.closest('[role="dialog"], .MuiClock-root'))) return;
+              finish();
+            }, 0);
           },
           onKeyDown: (e) => {
-            if (e.key === 'Enter') finish(draft);
+            if (e.key === 'Enter') finish();
           },
         },
         actionBar: { actions: ['cancel', 'accept'] },
