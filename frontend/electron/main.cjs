@@ -6,6 +6,7 @@ const { app, BrowserWindow, Menu, ipcMain, shell, session } = require('electron'
 const path = require('node:path');
 const crypto = require('node:crypto');
 const dgram = require('node:dgram');
+const { resolveMdns } = require('./mdns.cjs');
 
 // Windows/Linux: no menu bar and no separate title bar - the app header doubles as the title bar and the system's own
 // minimize/maximize/close buttons are overlaid on its right edge (titleBarOverlay keeps snap layouts etc. working).
@@ -24,6 +25,17 @@ ipcMain.handle('moonfarm:set-pinned-cert', (_event, host, pem) => {
   if (typeof host !== 'string' || !host) return;
   if (typeof pem === 'string' && pem.trim()) pinnedCerts.set(host.toLowerCase(), normalizePem(pem));
   else pinnedCerts.delete(host.toLowerCase());
+});
+
+// Resolves a `.local` name by asking the network directly (see mdns.cjs) and, on success, pins the same certificate for
+// the resulting IP so the renderer can connect to the address instead of the name. Returns null when nothing answers -
+// the renderer then falls back to the name itself.
+ipcMain.handle('moonfarm:resolve-host', async (_event, host) => {
+  if (typeof host !== 'string' || !host.toLowerCase().endsWith('.local')) return null;
+  const ip = await resolveMdns(host);
+  const pinned = pinnedCerts.get(host.toLowerCase());
+  if (ip && pinned !== undefined) pinnedCerts.set(ip, pinned);
+  return ip;
 });
 
 // Chromium caches DNS results (including failures) and keeps pooled sockets bound to the network they were opened on.

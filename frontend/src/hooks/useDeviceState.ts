@@ -74,6 +74,7 @@ export function useDeviceState() {
   const watchdogRef = useRef<number | null>(null);
   const lastMessageAtRef = useRef(0);
   const connectStartedAtRef = useRef(0);
+  const connectSeqRef = useRef(0);
 
   // Replies are matched to requests purely by order, so requests left over from a dead socket would swallow the
   // replies of the next one. Settle everything outstanding whenever a socket goes away.
@@ -114,6 +115,7 @@ export function useDeviceState() {
 
   const disconnect = useCallback(() => {
     lastCredentialsRef.current = null;
+    connectSeqRef.current++;
     stopReconnectTimer();
     stopWatchdog();
     stopMock();
@@ -128,6 +130,7 @@ export function useDeviceState() {
   const startMock = useCallback(
     (scenarioId: MockScenarioId) => {
       lastCredentialsRef.current = null;
+      connectSeqRef.current++;
       stopReconnectTimer();
       stopWatchdog();
       stopMock();
@@ -171,38 +174,43 @@ export function useDeviceState() {
       setLastError(null);
       setStatus('connecting');
 
-      const ws = new WebSocket(`wss://${credentials.host}:${credentials.port}/ws`);
-      wsRef.current = ws;
-      connectStartedAtRef.current = Date.now();
-      lastMessageAtRef.current = 0;
+      // Desktop app: `<name>.local` is resolved by asking the network directly first. The OS/Chromium resolver can keep
+      // failing with ERR_NAME_NOT_RESOLVED for minutes after a network switch; the controller answers mDNS at once.
+      const seq = ++connectSeqRef.current;
+      const open = (target: string) => {
+        if (seq !== connectSeqRef.current) return; // superseded while resolving
+        const ws = new WebSocket(`wss://${target}:${credentials.port}/ws`);
+        wsRef.current = ws;
+        connectStartedAtRef.current = Date.now();
+        lastMessageAtRef.current = 0;
 
-      // Single place that reacts to a dead link, whether the socket reported it (`onclose`) or the watchdog
-      // noticed it: tear the socket down and schedule the next automatic attempt.
-      const handleLost = () => {
-        if (wsRef.current !== ws) return;
-        wsRef.current = null;
-        stopWatchdog();
-        try {
-          ws.close();
-        } catch {
-          // already closed
-        }
-        failPending();
-        void window.moonfarm?.resetNetwork();
-        setStatus((current) => (current === 'auth_failed' ? current : 'disconnected'));
+        // Single place that reacts to a dead link, whether the socket reported it (`onclose`) or the watchdog
+        // noticed it: tear the socket down and schedule the next automatic attempt.
+        const handleLost = () => {
+          if (wsRef.current !== ws) return;
+          wsRef.current = null;
+          stopWatchdog();
+          try {
+            ws.close();
+          } catch {
+            // already closed
+          }
+          failPending();
+          void window.moonfarm?.resetNetwork();
+          setStatus((current) => (current === 'auth_failed' ? current : 'disconnected'));
 
-        // A wrong token isn't going to fix itself on retry, and a deliberate disconnect() already cleared
-        // lastCredentialsRef, so neither reschedules here.
-        if (!wasAuthFailedRef.current && lastCredentialsRef.current) {
-          const credentialsToRetry = lastCredentialsRef.current;
-          const attempt = attemptRef.current + 1;
-          attemptRef.current = attempt;
-          const delayMs = RECONNECT_DELAYS_S[Math.min(attempt - 1, RECONNECT_DELAYS_S.length - 1)] * 1000;
-          setRetry({ attempt, at: Date.now() + delayMs });
-          reconnectTimerRef.current = window.setTimeout(() => {
-            connectLiveRef.current(credentialsToRetry, true);
-          }, delayMs);
-        }
+          // A wrong token isn't going to fix itself on retry, and a deliberate disconnect() already cleared
+          // lastCredentialsRef, so neither reschedules here.
+          if (!wasAuthFailedRef.current && lastCredentialsRef.current) {
+            const credentialsToRetry = lastCredentialsRef.current;
+            const attempt = attemptRef.current + 1;
+            attemptRef.current = attempt;
+            const delayMs = RECONNECT_DELAYS_S[Math.min(attempt - 1, RECONNECT_DELAYS_S.length - 1)] * 1000;
+            setRetry({ attempt, at: Date.now() + delayMs });
+            reconnectTimerRef.current = window.setTimeout(() => {
+              connectLiveRef.current(credentialsToRetry, true);
+            }, delayMs);
+          }
       };
 
       watchdogRef.current = window.setInterval(() => {
@@ -268,6 +276,16 @@ export function useDeviceState() {
       };
 
       ws.onclose = handleLost;
+      };
+
+      if (window.moonfarm && credentials.host.toLowerCase().endsWith('.local')) {
+        window.moonfarm.resolveHost(credentials.host).then(
+          (ip) => open(ip ?? credentials.host),
+          () => open(credentials.host),
+        );
+      } else {
+        open(credentials.host);
+      }
     },
     [stopMock, stopReconnectTimer, stopWatchdog, failPending],
   );

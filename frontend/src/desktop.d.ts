@@ -4,6 +4,7 @@ interface Window {
     isDesktop: true;
     platform: string;
     setPinnedCert: (host: string, pem: string) => Promise<void>;
+    resolveHost: (host: string) => Promise<string | null>;
     resetNetwork: () => Promise<void>;
     onCertRejected: (callback: (info: CertRejection) => void) => () => void;
   };
