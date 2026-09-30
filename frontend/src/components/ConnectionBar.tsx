@@ -125,9 +125,9 @@ export function ConnectionBar({
           size="small"
           onClick={(event) => setControllerMenuAnchor(event.currentTarget)}
           endIcon={<ExpandMoreIcon />}
-          sx={{ textTransform: 'none' }}
+          sx={{ textTransform: 'none', minWidth: 0, flexShrink: 1, whiteSpace: 'nowrap', '& .label': { overflow: 'hidden', textOverflow: 'ellipsis' } }}
         >
-          {activeController ? activeController.label : 'No controller selected'}
+          <span className="label">{activeController ? activeController.label : 'No controller selected'}</span>
         </Button>
         <Menu anchorEl={controllerMenuAnchor} open={Boolean(controllerMenuAnchor)} onClose={() => setControllerMenuAnchor(null)}>
           {controllers.length === 0 && (
@@ -176,12 +176,12 @@ export function ConnectionBar({
           </MenuItem>
         </Menu>
 
-        <Stack direction="row" sx={{ flexGrow: 1 }} />
+        <Stack direction="row" sx={{ flexGrow: 1, minWidth: 0 }} />
 
-        <Chip size="small" label={meta.label} color={meta.color} variant={status === 'mock' ? 'filled' : 'outlined'} />
+        <Chip size="small" label={meta.label} color={meta.color} variant={status === 'mock' ? 'filled' : 'outlined'} sx={{ flexShrink: 0 }} />
 
         {status === 'mock' && mockScenarioId && (
-          <Chip size="small" variant="outlined" label={MOCK_SCENARIOS.find((s) => s.id === mockScenarioId)?.label} />
+          <Chip size="small" variant="outlined" label={MOCK_SCENARIOS.find((s) => s.id === mockScenarioId)?.label} sx={{ flexShrink: 0, display: { xs: 'none', md: 'inline-flex' } }} />
         )}
 
         {import.meta.env.DEV && (
@@ -189,6 +189,7 @@ export function ConnectionBar({
             <Button
               size="small"
               startIcon={<ScienceIcon />}
+              sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
               onClick={(event) => setMockMenuAnchor(event.currentTarget)}
             >
               Mock data

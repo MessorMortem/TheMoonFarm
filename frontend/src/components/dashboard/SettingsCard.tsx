@@ -15,6 +15,9 @@ import Alert from '@mui/material/Alert';
 import CircularProgress from '@mui/material/CircularProgress';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import ToggleButton from '@mui/material/ToggleButton';
+import dayjs, { type Dayjs } from 'dayjs';
+import { DesktopTimePicker } from '@mui/x-date-pickers/DesktopTimePicker';
+import { renderTimeViewClock } from '@mui/x-date-pickers/timeViewRenderers';
 import { useOptimisticSetting } from '../../hooks/useOptimisticSetting';
 import type { ClimateFansLayout, SettingValue, Settings, WritableSettingKey } from '../../api/types';
 
@@ -63,7 +66,9 @@ function NumberField({
   const [draft, setDraft] = useState(String(value));
   const [seen, setSeen] = useState(value);
   const [pending, setPending] = useState(false);
-  if (seen !== value) {
+  const [focused, setFocused] = useState(false);
+  // A device value that changes underneath the field is adopted, but never while the user is typing in it.
+  if (seen !== value && !focused) {
     setSeen(value);
     setDraft(String(value));
   }
@@ -89,15 +94,21 @@ function NumberField({
       size="small"
       label={label}
       value={draft}
-      disabled={busy}
       onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      onFocus={() => setFocused(true)}
+      onBlur={() => {
+        setFocused(false);
+        commit();
+      }}
       onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
       error={!valid}
       helperText={!valid ? `Whole number ${min}–${max}` : helper}
       slotProps={{
         htmlInput: { inputMode: 'numeric' },
         input: {
+          // readOnly, not disabled: a disabled input drops keyboard focus, which would throw the user out of the
+          // field they are typing in whenever another write is in flight.
+          readOnly: busy,
           endAdornment: (
             <InputAdornment position="end">
               {pending ? <CircularProgress size={14} thickness={5} /> : unit}
@@ -110,10 +121,9 @@ function NumberField({
   );
 }
 
-function minutesToTime(minutes: number): string {
-  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-}
-
+// Time of day as minutes since midnight. Uses MUI's clock picker (24 h). The value is only sent once the user is done
+// - picker confirmed, or the field left / Enter pressed - never per typed digit: typing "12" passes through "01", which
+// must not be saved (and must not rebuild the field under the cursor).
 function TimeField({
   label,
   value,
@@ -127,22 +137,53 @@ function TimeField({
 }) {
   const busy = useContext(BusyContext);
   const save = useCallback((next: number) => onWrite(settingKey, next), [onWrite, settingKey]);
-  const { value: shown, pending, commit } = useOptimisticSetting(value, save);
+  const { value: shown, commit } = useOptimisticSetting(value, save);
+  const toDayjs = (minutes: number) => dayjs().startOf('day').add(minutes, 'minute');
+  const [draft, setDraft] = useState<Dayjs | null>(() => toDayjs(shown));
+  const [editing, setEditing] = useState(false);
+  const [seen, setSeen] = useState(shown);
+  // Follow the device/optimistic value unless the user is in the middle of editing.
+  if (seen !== shown && !editing) {
+    setSeen(shown);
+    setDraft(toDayjs(shown));
+  }
+
+  const finish = (next: Dayjs | null) => {
+    setEditing(false);
+    if (!next || !next.isValid()) {
+      setDraft(toDayjs(shown));
+      return;
+    }
+    const minutes = next.hour() * 60 + next.minute();
+    if (minutes !== shown) void commit(minutes);
+  };
 
   return (
-    <TextField
-      size="small"
-      type="time"
+    <DesktopTimePicker
       label={label}
-      value={minutesToTime(shown)}
-      disabled={busy}
-      onChange={(e) => {
-        const [h, m] = e.target.value.split(':').map(Number);
-        if (Number.isInteger(h) && Number.isInteger(m) && h * 60 + m !== shown) void commit(h * 60 + m);
+      ampm={false}
+      // Analog clock in the popup (the desktop default is a plain list of numbers); the field stays typeable.
+      viewRenderers={{ hours: renderTimeViewClock, minutes: renderTimeViewClock }}
+      value={draft}
+      readOnly={busy}
+      onChange={(next) => {
+        setEditing(true);
+        setDraft(next);
       }}
+      onAccept={finish}
+      onClose={() => finish(draft)}
       slotProps={{
-        inputLabel: { shrink: true },
-        input: { endAdornment: pending ? <CircularProgress size={14} thickness={5} /> : undefined },
+        textField: {
+          size: 'small',
+          // Focus moving between the hour and minute parts of this same field is not "done" yet.
+          onBlur: (e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) finish(draft);
+          },
+          onKeyDown: (e) => {
+            if (e.key === 'Enter') finish(draft);
+          },
+        },
+        actionBar: { actions: ['cancel', 'accept'] },
       }}
       sx={{ flex: 1 }}
     />

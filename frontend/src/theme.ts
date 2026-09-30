@@ -50,6 +50,31 @@ export const theme = createTheme({
     button: { fontWeight: 600, textTransform: 'none' },
   },
   components: {
+    // Every scroll container gets the same dark, thin scrollbar. `color-scheme: dark` alone makes the native ones
+    // (macOS overlay scrollbars included) dark instead of the white default; the rules below style them explicitly
+    // for engines that honour either the standard properties or the WebKit pseudo-elements.
+    MuiCssBaseline: {
+      styleOverrides: {
+        ':root': { colorScheme: 'dark' },
+        '*': {
+          scrollbarWidth: 'thin',
+          scrollbarColor: 'rgba(255,255,255,0.22) transparent',
+        },
+        '*::-webkit-scrollbar': { width: 10, height: 10, backgroundColor: 'transparent' },
+        '*::-webkit-scrollbar-track': { backgroundColor: 'transparent' },
+        '*::-webkit-scrollbar-corner': { backgroundColor: 'transparent' },
+        '*::-webkit-scrollbar-thumb': {
+          backgroundColor: 'rgba(255,255,255,0.22)',
+          borderRadius: 8,
+          border: '2px solid transparent',
+          backgroundClip: 'content-box',
+        },
+        '*::-webkit-scrollbar-thumb:hover': {
+          backgroundColor: 'rgba(255,255,255,0.38)',
+          backgroundClip: 'content-box',
+        },
+      },
+    },
     MuiPaper: {
       styleOverrides: {
         root: {
