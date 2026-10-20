@@ -52,7 +52,15 @@ jobs:
           [ -n "$UPDATE_URL" ] && extra="-c.publish.url=$UPDATE_URL"
           # A tag build takes its version from the tag (v1.2.3 -> 1.2.3), so file names match the release.
           case "$GITHUB_REF" in refs/tags/v*) extra="$extra -c.extraMetadata.version=${GITHUB_REF#refs/tags/v}" ;; esac
-          npx electron-builder --linux --win --x64 --publish never $extra
+          # electron-builder downloads Windows tooling (NSIS etc.) at this point, and a stalled download hangs for its
+          # full 10 min request timeout and fails the build (seen on v0.2.6). A normal run takes ~2 min, so cut each
+          # attempt off at 8 and retry; files already downloaded are kept for the next attempt.
+          ok=0
+          for attempt in 1 2 3; do
+            if timeout 8m npx electron-builder --linux --win --x64 --publish never $extra; then ok=1; break; fi
+            echo "electron-builder attempt $attempt failed" >&2
+          done
+          [ "$ok" = 1 ]
 
       - name: List results
         run: ls -lh release
