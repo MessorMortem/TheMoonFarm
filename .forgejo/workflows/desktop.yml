@@ -57,10 +57,12 @@ jobs:
           # The heavy steps (unpacking Electron, the AppImage block map, wine) are disk/CPU bound and have been seen to
           # stall for many minutes on the runner (v0.2.6) while a normal run takes ~3 min, so cut each attempt off at
           # 8 and retry from a clean output directory instead of waiting out the hang.
+          # Linux reuses the Electron that npm already unpacked into node_modules (electronDist): electron-builder's own
+          # unpacking of the same zip took 4+ minutes on this runner while npm's took seconds (run 21, v0.2.6 tests).
           ok=0
           for attempt in 1 2 3; do
             rm -rf release
-            if timeout -k 15 8m npx electron-builder --linux --x64 --publish never $extra; then ok=1; break; fi
+            if timeout -k 15 8m npx electron-builder --linux -c.electronDist=node_modules/electron/dist --x64 --publish never $extra; then ok=1; break; fi
             echo "electron-builder attempt $attempt failed" >&2
           done
           [ "$ok" = 1 ]
