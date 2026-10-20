@@ -46,23 +46,39 @@ jobs:
 
       # build.publish in package.json holds a placeholder URL; set the repository variable UPDATE_URL to the real
       # update feed (see README, "Auto-update") and it replaces it here. Files are only generated, never uploaded.
+      # electron-builder's own unzip of the cached Electron archive took 4+ minutes on this runner (3m54s in run 21), where
+      # a plain unzip of a file that size takes seconds. Unpack it here and hand the result over as electronDist; if the
+      # archive isn't found or unpacking fails, the build simply falls back to electron-builder doing it itself.
+      - name: Unpack Electron (linux)
+        run: |
+          zip=$(find "$HOME/.cache/electron" -name 'electron-v*-linux-x64.zip' 2>/dev/null | head -n1 || true)
+          if [ -n "$zip" ]; then
+            echo "unpacking $zip"
+            start=$(date +%s)
+            if unzip -q -o "$zip" -d "$RUNNER_TEMP/electron-dist"; then
+              echo "ELECTRON_DIST=$RUNNER_TEMP/electron-dist" >> "$GITHUB_ENV"
+            fi
+            echo "unpacked in $(( $(date +%s) - start )) s"
+          else
+            echo "no cached Electron archive for linux found, electron-builder will fetch it itself"
+          fi
+
       - name: Package Linux
         env:
           UPDATE_URL: ${{ vars.UPDATE_URL }}
         run: |
           extra=""
           [ -n "$UPDATE_URL" ] && extra="-c.publish.url=$UPDATE_URL"
+          [ -n "${ELECTRON_DIST:-}" ] && extra="$extra -c.electronDist=$ELECTRON_DIST"
           # A tag build takes its version from the tag (v1.2.3 -> 1.2.3), so file names match the release.
           case "$GITHUB_REF" in refs/tags/v*) extra="$extra -c.extraMetadata.version=${GITHUB_REF#refs/tags/v}" ;; esac
           # The heavy steps (unpacking Electron, the AppImage block map, wine) are disk/CPU bound and have been seen to
           # stall for many minutes on the runner (v0.2.6) while a normal run takes ~3 min, so cut each attempt off at
           # 8 and retry from a clean output directory instead of waiting out the hang.
-          # Linux reuses the Electron that npm already unpacked into node_modules (electronDist): electron-builder's own
-          # unpacking of the same zip took 4+ minutes on this runner while npm's took seconds (run 21, v0.2.6 tests).
           ok=0
           for attempt in 1 2 3; do
             rm -rf release
-            if timeout -k 15 8m npx electron-builder --linux -c.electronDist=node_modules/electron/dist --x64 --publish never $extra; then ok=1; break; fi
+            if timeout -k 15 8m npx electron-builder --linux --x64 --publish never $extra; then ok=1; break; fi
             echo "electron-builder attempt $attempt failed" >&2
           done
           [ "$ok" = 1 ]
@@ -107,12 +123,30 @@ jobs:
 
       # build.publish in package.json holds a placeholder URL; set the repository variable UPDATE_URL to the real
       # update feed (see README, "Auto-update") and it replaces it here. Files are only generated, never uploaded.
+      # electron-builder's own unzip of the cached Electron archive took 4+ minutes on this runner (3m54s in run 21), where
+      # a plain unzip of a file that size takes seconds. Unpack it here and hand the result over as electronDist; if the
+      # archive isn't found or unpacking fails, the build simply falls back to electron-builder doing it itself.
+      - name: Unpack Electron (win32)
+        run: |
+          zip=$(find "$HOME/.cache/electron" -name 'electron-v*-win32-x64.zip' 2>/dev/null | head -n1 || true)
+          if [ -n "$zip" ]; then
+            echo "unpacking $zip"
+            start=$(date +%s)
+            if unzip -q -o "$zip" -d "$RUNNER_TEMP/electron-dist"; then
+              echo "ELECTRON_DIST=$RUNNER_TEMP/electron-dist" >> "$GITHUB_ENV"
+            fi
+            echo "unpacked in $(( $(date +%s) - start )) s"
+          else
+            echo "no cached Electron archive for win32 found, electron-builder will fetch it itself"
+          fi
+
       - name: Package Windows
         env:
           UPDATE_URL: ${{ vars.UPDATE_URL }}
         run: |
           extra=""
           [ -n "$UPDATE_URL" ] && extra="-c.publish.url=$UPDATE_URL"
+          [ -n "${ELECTRON_DIST:-}" ] && extra="$extra -c.electronDist=$ELECTRON_DIST"
           # A tag build takes its version from the tag (v1.2.3 -> 1.2.3), so file names match the release.
           case "$GITHUB_REF" in refs/tags/v*) extra="$extra -c.extraMetadata.version=${GITHUB_REF#refs/tags/v}" ;; esac
           # The heavy steps (unpacking Electron, the AppImage block map, wine) are disk/CPU bound and have been seen to
