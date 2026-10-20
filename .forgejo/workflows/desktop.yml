@@ -21,6 +21,8 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the release notes are built from the commits since the previous tag
 
       # The builder image's bundled Node can lag behind what Vite needs, so pin our own.
       - uses: actions/setup-node@v4
@@ -74,10 +76,26 @@ jobs:
           API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
         run: |
           set -eu
+          # Release notes: subjects of the commits that touched the app since the previous tag (the first release
+          # lists everything). Written as a bullet list; the commit subjects are the changelog, so keep them readable.
+          prev=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+          {
+            echo "## Changes"
+            echo
+            git log --no-merges --pretty='- %s' "${prev:+$prev..}$TAG" -- .
+          } > "$RUNNER_TEMP/notes.md"
+          # JSON-encode with node (already set up above) so quotes/newlines in subjects can't break the request.
+          payload=$(NAME="$TAG" NOTES_FILE="$RUNNER_TEMP/notes.md" node -e '
+            const fs = require("fs");
+            process.stdout.write(JSON.stringify({ tag_name: process.env.NAME, name: process.env.NAME, body: fs.readFileSync(process.env.NOTES_FILE, "utf8") }));
+          ')
           id=$(curl -fsS -H "Authorization: token $TOKEN" "$API/releases/tags/$TAG" | grep -o '"id":[0-9]*' | head -n1 | cut -d: -f2 || true)
           if [ -z "$id" ]; then
             id=$(curl -fsS -X POST -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' \
-              -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\"}" "$API/releases" | grep -o '"id":[0-9]*' | head -n1 | cut -d: -f2)
+              -d "$payload" "$API/releases" | grep -o '"id":[0-9]*' | head -n1 | cut -d: -f2)
+          else
+            # An already existing release (created by hand beforehand) gets the notes too.
+            curl -fsS -X PATCH -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' -d "$payload" "$API/releases/$id" > /dev/null
           fi
           for f in release/*.exe release/*.AppImage; do
             [ -f "$f" ] || continue
