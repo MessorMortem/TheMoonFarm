@@ -1,9 +1,10 @@
 # Builds the desktop app for Windows and Linux on the shared `linux-build` runner. macOS is built by hand on a Mac
 # (`npm run desktop:pack` in frontend/) - there is no macOS runner, and Apple's licence rules out running one in the
-# cluster. Windows is cross-built with wine, which is why the job runs in the electron-builder wine image.
+# cluster. Windows is cross-built with wine, which is why the jobs run in the electron-builder wine image.
 #
-# Triggers: a version tag (v*) builds and, if RELEASE_TOKEN is set, attaches the installers to a Forgejo release;
-# a manual run just builds and keeps the files as workflow artifacts.
+# Linux and Windows are separate jobs that run in parallel (and one stalling doesn't hold up the other); a third job
+# collects both and, on a version tag (v*) when RELEASE_TOKEN is set, attaches the installers to a Forgejo release
+# with the changelog. A manual run just builds and keeps the files as workflow artifacts.
 name: desktop
 
 on:
@@ -12,7 +13,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  linux:
     runs-on: linux-build
     container:
       image: electronuserland/builder:wine
@@ -21,8 +22,6 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # the release notes are built from the commits since the previous tag
 
       # The builder image's bundled Node can lag behind what Vite needs, so pin our own. Taken straight from nodejs.org
       # with a hard time limit and retries instead of actions/setup-node: that one downloads from github.com, which the
@@ -47,7 +46,7 @@ jobs:
 
       # build.publish in package.json holds a placeholder URL; set the repository variable UPDATE_URL to the real
       # update feed (see README, "Auto-update") and it replaces it here. Files are only generated, never uploaded.
-      - name: Package Windows and Linux
+      - name: Package Linux
         env:
           UPDATE_URL: ${{ vars.UPDATE_URL }}
         run: |
@@ -55,12 +54,13 @@ jobs:
           [ -n "$UPDATE_URL" ] && extra="-c.publish.url=$UPDATE_URL"
           # A tag build takes its version from the tag (v1.2.3 -> 1.2.3), so file names match the release.
           case "$GITHUB_REF" in refs/tags/v*) extra="$extra -c.extraMetadata.version=${GITHUB_REF#refs/tags/v}" ;; esac
-          # electron-builder downloads Windows tooling (NSIS etc.) at this point, and a stalled download hangs for its
-          # full 10 min request timeout and fails the build (seen on v0.2.6). A normal run takes ~2 min, so cut each
-          # attempt off at 8 and retry; files already downloaded are kept for the next attempt.
+          # The heavy steps (unpacking Electron, the AppImage block map, wine) are disk/CPU bound and have been seen to
+          # stall for many minutes on the runner (v0.2.6) while a normal run takes ~3 min, so cut each attempt off at
+          # 8 and retry from a clean output directory instead of waiting out the hang.
           ok=0
           for attempt in 1 2 3; do
-            if timeout 8m npx electron-builder --linux --win --x64 --publish never $extra; then ok=1; break; fi
+            rm -rf release
+            if timeout -k 15 8m npx electron-builder --linux --x64 --publish never $extra; then ok=1; break; fi
             echo "electron-builder attempt $attempt failed" >&2
           done
           [ "$ok" = 1 ]
@@ -71,16 +71,97 @@ jobs:
       - name: Keep installers as artifacts
         uses: actions/upload-artifact@v3
         with:
-          name: TheMoonFarm-desktop
+          name: TheMoonFarm-linux
+          path: |
+            frontend/release/*.AppImage
+            frontend/release/latest-linux.yml
+          retention-days: 30
+
+  windows:
+    runs-on: linux-build
+    container:
+      image: electronuserland/builder:wine
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      # The builder image's bundled Node can lag behind what Vite needs, so pin our own. Taken straight from nodejs.org
+      # with a hard time limit and retries instead of actions/setup-node: that one downloads from github.com, which the
+      # runner reaches only intermittently - the download stalled for 10+ minutes with no output (seen on v0.2.6).
+      - name: Install Node
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 240 \
+            https://nodejs.org/dist/v24.11.0/node-v24.11.0-linux-x64.tar.xz | tar -xJ -C /usr/local --strip-components=1
+          node --version
+          npm --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      # build.publish in package.json holds a placeholder URL; set the repository variable UPDATE_URL to the real
+      # update feed (see README, "Auto-update") and it replaces it here. Files are only generated, never uploaded.
+      - name: Package Windows
+        env:
+          UPDATE_URL: ${{ vars.UPDATE_URL }}
+        run: |
+          extra=""
+          [ -n "$UPDATE_URL" ] && extra="-c.publish.url=$UPDATE_URL"
+          # A tag build takes its version from the tag (v1.2.3 -> 1.2.3), so file names match the release.
+          case "$GITHUB_REF" in refs/tags/v*) extra="$extra -c.extraMetadata.version=${GITHUB_REF#refs/tags/v}" ;; esac
+          # The heavy steps (unpacking Electron, the AppImage block map, wine) are disk/CPU bound and have been seen to
+          # stall for many minutes on the runner (v0.2.6) while a normal run takes ~3 min, so cut each attempt off at
+          # 8 and retry from a clean output directory instead of waiting out the hang.
+          ok=0
+          for attempt in 1 2 3; do
+            rm -rf release
+            if timeout -k 15 8m npx electron-builder --win --x64 --publish never $extra; then ok=1; break; fi
+            echo "electron-builder attempt $attempt failed" >&2
+          done
+          [ "$ok" = 1 ]
+
+      - name: List results
+        run: ls -lh release
+
+      - name: Keep installers as artifacts
+        uses: actions/upload-artifact@v3
+        with:
+          name: TheMoonFarm-windows
           path: |
             frontend/release/*.exe
-            frontend/release/*.AppImage
-            frontend/release/latest*.yml
+            frontend/release/latest.yml
           retention-days: 30
+
+  release:
+    needs: [linux, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: linux-build
+    container:
+      image: electronuserland/builder:wine
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the release notes are built from the commits since the previous tag
+
+      - uses: actions/download-artifact@v3
+        with:
+          name: TheMoonFarm-linux
+          path: frontend/release
+      - uses: actions/download-artifact@v3
+        with:
+          name: TheMoonFarm-windows
+          path: frontend/release
 
       # Optional: needs a repository secret RELEASE_TOKEN (Forgejo access token with write:repository).
       - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/') && secrets.RELEASE_TOKEN != ''
+        if: secrets.RELEASE_TOKEN != ''
         env:
           TOKEN: ${{ secrets.RELEASE_TOKEN }}
           TAG: ${{ github.ref_name }}
