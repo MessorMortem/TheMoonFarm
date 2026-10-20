@@ -1,4 +1,4 @@
-import { HistoryFlag, type HistoryEventRecord, type HistoryRecord, type HistorySampleRecord } from '../api/types';
+import { HistoryFlag, type Settings, type HistoryEventRecord, type HistoryRecord, type HistorySampleRecord } from '../api/types';
 import { resetReasonText } from './resetReason';
 import { deviceSecondsToMs } from '../utils/deviceTime';
 
@@ -100,7 +100,17 @@ export interface ConfigEpoch {
   fanLayout: number;
 }
 
-export function buildConfigEpochs(records: HistoryRecord[], windowEndMs: number): ConfigEpoch[] {
+// `config` events are only written at boot and when a control target changes, so a loaded window frequently holds none
+// (or the first one lies well after its start) even though the bands were in force the whole time. Those stretches are
+// filled in rather than left blank: with no event at all from the device's current settings, and before the first
+// event from that event's own config (the best available guess - the common case is a boot event, which re-states
+// unchanged settings).
+export function buildConfigEpochs(
+  records: HistoryRecord[],
+  windowStartMs: number,
+  windowEndMs: number,
+  current?: Settings,
+): ConfigEpoch[] {
   const configEvents = records.filter((r): r is HistoryEventRecord => isEvent(r) && r.e === 'config' && !!r.cfg);
   const epochs: ConfigEpoch[] = [];
 
@@ -118,6 +128,22 @@ export function buildConfigEpochs(records: HistoryRecord[], windowEndMs: number)
       humMin,
       humMax,
       fanLayout,
+    });
+  }
+
+  if (epochs.length > 0) {
+    if (epochs[0].start > windowStartMs) epochs.unshift({ ...epochs[0], start: windowStartMs, end: epochs[0].start });
+  } else if (current && windowEndMs > windowStartMs) {
+    epochs.push({
+      start: windowStartMs,
+      end: windowEndMs,
+      tempCtrl: current.temperature.ctrl,
+      tempMinC: current.temperature.min_c,
+      tempMaxC: current.temperature.max_c,
+      humCtrl: current.humidity.ctrl,
+      humMin: current.humidity.min,
+      humMax: current.humidity.max,
+      fanLayout: current.fan?.climate_fans === 'intake' ? 1 : current.fan?.climate_fans === 'exhaust' ? 2 : 0,
     });
   }
 
@@ -211,4 +237,55 @@ export function buildOfflineGaps(records: HistoryRecord[]): OfflineGap[] {
   }
 
   return gaps;
+}
+
+const SMOOTHED_KEYS = ['intakeTemp', 'intakeHumidity', 'plantTemp', 'plantHumidity', 'soilPct', 'intakeRpm', 'exhaustRpm'] as const;
+
+// Time-weighted moving average of the measured series (duty stays as commanded). Samples are an irregular
+// sample-and-hold record, so each reading counts for as long as it was held, not once per record - otherwise the dense
+// bursts logged while something is changing (e.g. right after watering) would dominate the average. The window is
+// centred on each sample and only valid (non-null) time contributes; a sample that was null stays null so sensor
+// dropouts still break the line.
+export function smoothPoints(points: ChartSamplePoint[], windowMs: number, endMs: number): ChartSamplePoint[] {
+  if (points.length < 2 || windowMs <= 0) return points;
+  const half = windowMs / 2;
+  const n = points.length;
+  const times = points.map((p) => p.t);
+  const result = points.map((p) => ({ ...p }));
+
+  for (const key of SMOOTHED_KEYS) {
+    // Prefix sums at every record time: integral of value*dt and total valid dt, over the held intervals.
+    const integral = new Float64Array(n + 1);
+    const valid = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) {
+      const v = points[i][key];
+      const dt = Math.max(0, (i + 1 < n ? times[i + 1] : Math.max(endMs, times[i])) - times[i]);
+      integral[i + 1] = integral[i] + (v === null ? 0 : v * dt);
+      valid[i + 1] = valid[i] + (v === null ? 0 : dt);
+    }
+    // Cumulative value at an arbitrary time (the partial interval is added in proportion).
+    const cumulative = (arr: Float64Array, t: number, perUnit: (i: number) => number): number => {
+      if (t <= times[0]) return 0;
+      let lo = 0;
+      let hi = n - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (times[mid] <= t) lo = mid;
+        else hi = mid - 1;
+      }
+      const end = lo + 1 < n ? times[lo + 1] : Math.max(endMs, times[lo]);
+      return arr[lo] + perUnit(lo) * Math.max(0, Math.min(t, end) - times[lo]);
+    };
+    const integralAt = (t: number) => cumulative(integral, t, (i) => points[i][key] ?? 0);
+    const validAt = (t: number) => cumulative(valid, t, (i) => (points[i][key] === null ? 0 : 1));
+
+    for (let i = 0; i < n; i++) {
+      if (points[i][key] === null) continue;
+      const a = times[i] - half;
+      const b = times[i] + half;
+      const dv = validAt(b) - validAt(a);
+      if (dv > 0) (result[i][key] as number | null) = (integralAt(b) - integralAt(a)) / dv;
+    }
+  }
+  return result;
 }

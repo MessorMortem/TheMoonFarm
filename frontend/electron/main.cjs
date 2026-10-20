@@ -8,11 +8,14 @@ const crypto = require('node:crypto');
 const dgram = require('node:dgram');
 const { resolveMdns } = require('./mdns.cjs');
 
-// Windows/Linux: no menu bar and no separate title bar - the app header doubles as the title bar and the system's own
-// minimize/maximize/close buttons are overlaid on its right edge (titleBarOverlay keeps snap layouts etc. working).
-// macOS keeps its native window, which already looks right. TITLE_BAR_HEIGHT must match the header's toolbar height.
+// Windows: no menu bar and no native title bar - the renderer draws a compact title bar of its own (title, drag area)
+// and the system's minimize/maximize/close buttons are overlaid on its right edge (titleBarOverlay keeps snap layouts
+// working). TITLE_BAR_HEIGHT must match the height of that bar (WindowTitleBar in ConnectionBar.tsx).
+// Linux: no menu bar either; the app header doubles as the title bar with the same overlay buttons, so its height is
+// the header's toolbar height. macOS keeps its native window, which already looks right.
 const isMac = process.platform === 'darwin';
-const TITLE_BAR_HEIGHT = 56;
+const isWindows = process.platform === 'win32';
+const TITLE_BAR_HEIGHT = isWindows ? 32 : 56;
 
 const pinnedCerts = new Map(); // lower-cased hostname -> normalized PEM body
 
@@ -101,6 +104,8 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Alert sounds must play while the window is in the background and nobody has clicked in it recently.
+      autoplayPolicy: 'no-user-gesture-required',
     },
   });
 

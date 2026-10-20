@@ -25,6 +25,8 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import type { ConnectionStatus } from '../hooks/useDeviceState';
 import type { ControllerProfile } from '../controllers/storage';
+import { AlertsMenu } from './AlertsMenu';
+import type { AlertSettings } from '../alerts/settings';
 import { MOCK_SCENARIOS, type MockScenarioId } from '../mock/scenarios';
 
 const STATUS_META: Record<ConnectionStatus, { label: string; color: 'default' | 'primary' | 'error' | 'warning' | 'success' }> = {
@@ -39,7 +41,35 @@ const STATUS_META: Record<ConnectionStatus, { label: string; color: 'default' | 
 
 // Desktop app on Windows/Linux draws no title bar of its own (see electron/main.cjs): this header is the title bar. The
 // empty parts of it drag the window, interactive parts opt out, and the right edge stays clear for the system buttons.
-const customTitleBar = typeof window !== 'undefined' && !!window.moonfarm && window.moonfarm.platform !== 'darwin';
+const desktopPlatform = typeof window !== 'undefined' ? window.moonfarm?.platform : undefined;
+// Windows has its own compact title bar above the header (WindowTitleBar); only Linux still folds the header into it.
+const windowsTitleBar = desktopPlatform === 'win32';
+const customTitleBar = !!desktopPlatform && desktopPlatform !== 'darwin' && !windowsTitleBar;
+// Width the system's minimize/maximize/close overlay takes on the right of the Windows title bar (3 x 46 px) plus air.
+const WINDOWS_CONTROLS_WIDTH = 146;
+
+function WindowTitleBar() {
+  return (
+    <Stack
+      direction="row"
+      sx={{
+        height: 32, // must equal TITLE_BAR_HEIGHT in electron/main.cjs
+        alignItems: 'center',
+        gap: 1,
+        pl: 1.5,
+        pr: `${WINDOWS_CONTROLS_WIDTH}px`,
+        bgcolor: '#0a0d0b',
+        WebkitAppRegion: 'drag',
+        userSelect: 'none',
+      }}
+    >
+      <SpaIcon color="primary" sx={{ fontSize: 16 }} />
+      <Typography variant="caption" sx={{ fontWeight: 600, letterSpacing: 0.3, color: 'text.secondary' }}>
+        TheMoonFarm
+      </Typography>
+    </Stack>
+  );
+}
 const customTitleBarSx = {
   gap: 2,
   minHeight: '56px !important', // must equal TITLE_BAR_HEIGHT in electron/main.cjs
@@ -58,6 +88,8 @@ export function ConnectionBar({
   onAddController,
   onUpdateController,
   onRemoveController,
+  alertSettings,
+  onAlertSettingsChange,
 }: {
   status: ConnectionStatus;
   mockScenarioId: MockScenarioId | null;
@@ -68,6 +100,8 @@ export function ConnectionBar({
   onAddController: (profile: Omit<ControllerProfile, 'id'>) => void;
   onUpdateController: (id: string, profile: Omit<ControllerProfile, 'id'>) => void;
   onRemoveController: (id: string) => void;
+  alertSettings: AlertSettings;
+  onAlertSettingsChange: (patch: Partial<AlertSettings>) => void;
 }) {
   const [mockMenuAnchor, setMockMenuAnchor] = useState<null | HTMLElement>(null);
   const [controllerMenuAnchor, setControllerMenuAnchor] = useState<null | HTMLElement>(null);
@@ -115,11 +149,16 @@ export function ConnectionBar({
 
   return (
     <AppBar position="sticky" elevation={0}>
+      {windowsTitleBar && <WindowTitleBar />}
       <Toolbar sx={customTitleBar ? customTitleBarSx : { gap: 2 }}>
-        <SpaIcon color="primary" />
-        <Typography variant="h6" sx={{ flexShrink: 0 }}>
-          TheMoonFarm
-        </Typography>
+        {!windowsTitleBar && (
+          <>
+            <SpaIcon color="primary" />
+            <Typography variant="h6" sx={{ flexShrink: 0 }}>
+              TheMoonFarm
+            </Typography>
+          </>
+        )}
 
         <Button
           size="small"
@@ -177,6 +216,8 @@ export function ConnectionBar({
         </Menu>
 
         <Stack direction="row" sx={{ flexGrow: 1, minWidth: 0 }} />
+
+        <AlertsMenu settings={alertSettings} onChange={onAlertSettingsChange} />
 
         <Chip size="small" label={meta.label} color={meta.color} variant={status === 'mock' ? 'filled' : 'outlined'} sx={{ flexShrink: 0 }} />
 

@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useAlertSettings } from './alerts/settings';
+import { useErrorAlerts } from './alerts/useErrorAlerts';
+import { UpdatedIndicator } from './components/UpdatedIndicator';
 import Box from '@mui/material/Box';
 import Stack from '@mui/material/Stack';
 import Container from '@mui/material/Container';
@@ -36,6 +39,13 @@ function App() {
   const { controllers, activeController, addController, updateController, removeController, setActive } =
     useControllers();
   const [tab, setTab] = useState<ViewTab>('live');
+  const [alertSettings, updateAlertSettings] = useAlertSettings();
+  useErrorAlerts(state, alertSettings, activeController?.label ?? 'TheMoonFarm');
+  // When the newest `state` arrived (every object is a fresh broadcast), for the "Updated N s ago" indicator.
+  const [updatedAt, setUpdatedAt] = useState(() => Date.now());
+  useEffect(() => {
+    if (state) setUpdatedAt(Date.now());
+  }, [state]);
   // Desktop app only: why the controller's TLS certificate was refused (a WebSocket error alone says nothing).
   const [certProblem, setCertProblem] = useState<CertRejection | null>(null);
   useEffect(() => {
@@ -80,6 +90,8 @@ function App() {
         onAddController={addController}
         onUpdateController={updateController}
         onRemoveController={removeController}
+        alertSettings={alertSettings}
+        onAlertSettingsChange={updateAlertSettings}
       />
 
       <Container maxWidth="lg" sx={{ py: 4 }}>
@@ -100,11 +112,14 @@ function App() {
           )
         ) : (
           <>
-            <Tabs value={tab} onChange={(_event, value: ViewTab) => setTab(value)} sx={{ mb: 3 }}>
-              <Tab value="live" label="Live" />
-              <Tab value="history" label="History" />
-              <Tab value="settings" label="Settings" />
-            </Tabs>
+            <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 3 }}>
+              <Tabs value={tab} onChange={(_event, value: ViewTab) => setTab(value)}>
+                <Tab value="live" label="Live" />
+                <Tab value="history" label="History" />
+                <Tab value="settings" label="Settings" />
+              </Tabs>
+              <UpdatedIndicator updatedAt={updatedAt} />
+            </Stack>
 
             {tab === 'live' && (
               <Stack spacing={3}>
@@ -124,6 +139,7 @@ function App() {
                 key={`${activeController?.id ?? 'none'}:${state.clock?.epoch ?? 'legacy'}`}
                 sendGetHistory={sendGetHistory}
                 historySummary={state.history}
+                currentSettings={state.settings}
               />
             </Box>
           </>

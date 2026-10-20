@@ -11,17 +11,20 @@ import Divider from '@mui/material/Divider';
 import CircularProgress from '@mui/material/CircularProgress';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
+import Switch from '@mui/material/Switch';
+import FormControlLabel from '@mui/material/FormControlLabel';
 import ZoomInIcon from '@mui/icons-material/ZoomIn';
 import ZoomOutIcon from '@mui/icons-material/ZoomOut';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
-import type { GetHistoryRequest, HistoryReply, HistorySummary } from '../../api/types';
+import type { GetHistoryRequest, HistoryReply, HistorySummary, Settings } from '../../api/types';
 import { useHistory } from '../../hooks/useHistory';
-import { buildConfigEpochs, buildOfflineGaps, buildRangeWindows, buildSamplePoints } from '../../history/transform';
+import { buildConfigEpochs, buildOfflineGaps, buildRangeWindows, buildSamplePoints, smoothPoints } from '../../history/transform';
 import { CATEGORY_META, buildEventItems, type EventCategory, type HistoryEventItem } from '../../history/events';
 import { deviceSecondsToMs } from '../../utils/deviceTime';
-import { SERIES } from './seriesConfig';
+import { fanTitle, isCirculationFan, layoutFromCode, type FanName } from '../../utils/fanRole';
+import { SERIES, type SeriesDef } from './seriesConfig';
 import { TimelineChart } from './TimelineChart';
 import { EventList } from './EventList';
 
@@ -44,15 +47,19 @@ const DEFAULT_CATEGORIES = new Set(
 export function HistoryPanel({
   sendGetHistory,
   historySummary,
+  currentSettings,
 }: {
   sendGetHistory: (request: GetHistoryRequest) => Promise<HistoryReply>;
   historySummary: HistorySummary | undefined;
+  // Fallback for the target bands when the loaded window holds no `config` event (see buildConfigEpochs).
+  currentSettings: Settings | undefined;
 }) {
   const [rangeKey, setRangeKey] = useState<PresetKey>('24h');
   const [zoom, setZoom] = useState<[number, number] | null>(null);
   const [visibleSeries, setVisibleSeries] = useState<Set<string>>(DEFAULT_VISIBLE);
   const [categories, setCategories] = useState<Set<EventCategory>>(DEFAULT_CATEGORIES);
   const [selectedEventId, setSelectedEventId] = useState<number | null>(null);
+  const [smooth, setSmooth] = useState(false);
 
   const rangeMs = PRESETS.find((p) => p.key === rangeKey)!.ms;
   const { records, loading, error, reload } = useHistory(sendGetHistory, historySummary, rangeMs / HOUR);
@@ -67,13 +74,35 @@ export function HistoryPanel({
   const view: [number, number] = zoom ?? [latestT - rangeMs, latestT];
   const [v0, v1] = view;
 
-  const configEpochs = useMemo(() => buildConfigEpochs(records, latestT), [records, latestT]);
+  const configEpochs = useMemo(() => buildConfigEpochs(records, earliestT, latestT, currentSettings), [records, earliestT, latestT, currentSettings]);
   const tempRangeWindows = useMemo(() => buildRangeWindows(records, 'temp_range', earliestT, latestT), [records, earliestT, latestT]);
   const humidityRangeWindows = useMemo(
     () => buildRangeWindows(records, 'humidity_range', earliestT, latestT),
     [records, earliestT, latestT],
   );
   const offlineGaps = useMemo(() => buildOfflineGaps(records), [records]);
+
+  // Averaging window follows the zoom: wide enough to calm the post-watering noise, never so wide it hides the shape.
+  const smoothWindowMs = Math.min(30 * 60_000, Math.max(60_000, (v1 - v0) / 60));
+  const displayPoints = useMemo(
+    () => (smooth ? smoothPoints(points, smoothWindowMs, latestT) : points),
+    [smooth, points, smoothWindowMs, latestT],
+  );
+
+  // A fan that temperature control doesn't drive is a circulation fan, not an intake/exhaust one (latest config wins).
+  const series = useMemo<SeriesDef[]>(() => {
+    const latest = configEpochs[configEpochs.length - 1];
+    if (!latest) return SERIES;
+    const rename = (fan: FanName, label: string) =>
+      isCirculationFan(fan, layoutFromCode(latest.fanLayout)) ? label.replace(/^(Intake|Exhaust)/, fanTitle(fan, true).replace(' fan', '')) : label;
+    return SERIES.map((s) =>
+      s.key.startsWith('intake') && (s.key.endsWith('Duty') || s.key.endsWith('Rpm'))
+        ? { ...s, label: rename('intake', s.label) }
+        : s.key.startsWith('exhaust')
+          ? { ...s, label: rename('exhaust', s.label) }
+          : s,
+    );
+  }, [configEpochs]);
 
   const eventsInView = useMemo(() => allEvents.filter((e) => e.t >= v0 && e.t <= v1), [allEvents, v0, v1]);
   const counts = useMemo(() => {
@@ -208,6 +237,13 @@ export function HistoryPanel({
                 </span>
               </Tooltip>
             </Stack>
+            <Tooltip title={`Averages readings over about ${Math.max(1, Math.round(smoothWindowMs / 60_000))} min to calm noisy curves, e.g. humidity after watering`}>
+              <FormControlLabel
+                sx={{ ml: 0.5, mr: 0 }}
+                control={<Switch size="small" checked={smooth} onChange={(_e, checked) => setSmooth(checked)} />}
+                label={<Typography variant="body2">Smooth</Typography>}
+              />
+            </Tooltip>
           </Stack>
         </Stack>
 
@@ -225,7 +261,7 @@ export function HistoryPanel({
         )}
 
         <Stack direction="row" spacing={1} useFlexGap sx={{ mt: 1.5, mb: 1, flexWrap: 'wrap' }}>
-          {SERIES.map((s) => (
+          {series.map((s) => (
             <Chip
               key={s.key}
               size="small"
@@ -248,8 +284,9 @@ export function HistoryPanel({
         ) : (
           <>
             <TimelineChart
-              points={points}
-              series={SERIES}
+              points={displayPoints}
+              series={series}
+              smooth={smooth}
               visibleSeries={visibleSeries}
               view={view}
               latestT={latestT}

@@ -14,6 +14,7 @@ import GrassIcon from '@mui/icons-material/Grass';
 import BuildIcon from '@mui/icons-material/Build';
 import type { Actuators, Settings, SoilSensorReading } from '../../api/types';
 import { formatMinutesOfDay } from '../../utils/format';
+import { fanTitle, isCirculationFan } from '../../utils/fanRole';
 
 const soilAdcMax = 4095;
 const soilPercentFromRaw = (raw: number) => Math.min(100, Math.max(0, 100 - (raw / soilAdcMax) * 100));
@@ -159,7 +160,7 @@ export function OutputsSection({
               key={which}
               span={2}
               icon={<AirIcon />}
-              title={which === 'intake' ? 'Intake fan' : 'Exhaust fan'}
+              title={fanTitle(which, isCirculationFan(which, settings.fan?.climate_fans))}
               headline={`${duty}%`}
               subtitle={`${fan.rpm[which]} rpm · ${fanMode(settings, which)}`}
             >

@@ -55,6 +55,21 @@ function stepPath(items: { x: number; y: number | null }[], xEnd: number): strin
   return d;
 }
 
+// Smoothed readings are averages, not held samples, so they are joined by straight lines instead of steps.
+function linePath(items: { x: number; y: number | null }[]): string {
+  let d = '';
+  let started = false;
+  for (const p of items) {
+    if (p.y === null) {
+      started = false;
+      continue;
+    }
+    d += `${started ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+    started = true;
+  }
+  return d;
+}
+
 function formatValue(key: string, v: number | null): string {
   if (v === null) return '—';
   if (key.endsWith('Temp')) return `${v.toFixed(1)} °C`;
@@ -66,6 +81,7 @@ function formatValue(key: string, v: number | null): string {
 export function TimelineChart({
   points,
   series,
+  smooth,
   visibleSeries,
   view,
   latestT,
@@ -83,6 +99,7 @@ export function TimelineChart({
 }: {
   points: ChartSamplePoint[];
   series: SeriesDef[];
+  smooth: boolean;
   visibleSeries: Set<string>;
   view: [number, number];
   latestT: number;
@@ -426,22 +443,24 @@ export function TimelineChart({
 
           {series
             .filter((s) => visibleSeries.has(s.key))
-            .map((s) => (
+            .map((s) => {
+              const items = visiblePoints.map((p) => {
+                const v = p[s.key] as number | null;
+                return { x: toX(p.t), y: v === null || v === undefined ? null : yFor(s.axis, v) };
+              });
+              // Duty is a commanded value, always a step; only the measured series get smoothed.
+              const stepped = !smooth || s.key.endsWith('Duty');
+              return (
               <path
                 key={s.key}
-                d={stepPath(
-                  visiblePoints.map((p) => {
-                    const v = p[s.key] as number | null;
-                    return { x: toX(p.t), y: v === null || v === undefined ? null : yFor(s.axis, v) };
-                  }),
-                  toX(Math.min(v1, latestT)),
-                )}
+                d={stepped ? stepPath(items, toX(Math.min(v1, latestT))) : linePath(items)}
                 fill="none"
                 stroke={s.color}
                 strokeWidth={2}
                 strokeLinejoin="round"
               />
-            ))}
+              );
+            })}
         </g>
 
         {/* event lane */}

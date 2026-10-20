@@ -19,6 +19,7 @@ import dayjs, { type Dayjs } from 'dayjs';
 import { DesktopTimePicker } from '@mui/x-date-pickers/DesktopTimePicker';
 import { renderTimeViewClock } from '@mui/x-date-pickers/timeViewRenderers';
 import { useOptimisticSetting } from '../../hooks/useOptimisticSetting';
+import { isCirculationFan } from '../../utils/fanRole';
 import type { ClimateFansLayout, SettingValue, Settings, WritableSettingKey } from '../../api/types';
 
 export type WriteSetting = (key: WritableSettingKey, value: SettingValue) => Promise<boolean>;
@@ -399,8 +400,8 @@ export function SettingsCard({ settings, onWrite }: { settings: Settings; onWrit
 
         <Group title="Fans">
           <Section title="Manual duty">
-            <DutySlider label="Intake" value={settings.manual_fan.intake_duty} settingKey="manual_fan.intake_duty" onWrite={write} />
-            <DutySlider label="Exhaust" value={settings.manual_fan.exhaust_duty} settingKey="manual_fan.exhaust_duty" onWrite={write} />
+            <DutySlider label={isCirculationFan('intake', settings.fan?.climate_fans) ? 'Circulation' : 'Intake'} value={settings.manual_fan.intake_duty} settingKey="manual_fan.intake_duty" onWrite={write} />
+            <DutySlider label={isCirculationFan('exhaust', settings.fan?.climate_fans) ? 'Circulation' : 'Exhaust'} value={settings.manual_fan.exhaust_duty} settingKey="manual_fan.exhaust_duty" onWrite={write} />
           </Section>
           {settings.fan && (
             <>

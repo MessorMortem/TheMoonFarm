@@ -54,4 +54,5 @@ Commands (run in `frontend/`):
 macOS builds are made by hand on a Mac (`.dmg`, ad-hoc signed, no notarization). Windows (`.exe` installer + portable)
 and Linux (`.AppImage`) are built by `.forgejo/workflows/desktop.yml` on the `linux-build` runner for every
 `v*` tag or manual run; installers land in the workflow artifacts and, when a `RELEASE_TOKEN` secret exists, on the
-Forgejo release.
+Forgejo release, whose notes are the subjects of the commits touching `frontend/` since the previous tag - write
+commit subjects as the changelog entries you want users to read.
