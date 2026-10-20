@@ -24,12 +24,15 @@ jobs:
         with:
           fetch-depth: 0 # the release notes are built from the commits since the previous tag
 
-      # The builder image's bundled Node can lag behind what Vite needs, so pin our own.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+      # The builder image's bundled Node can lag behind what Vite needs, so pin our own. Taken straight from nodejs.org
+      # with a hard time limit and retries instead of actions/setup-node: that one downloads from github.com, which the
+      # runner reaches only intermittently - the download stalled for 10+ minutes with no output (seen on v0.2.6).
+      - name: Install Node
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 240 \
+            https://nodejs.org/dist/v24.11.0/node-v24.11.0-linux-x64.tar.xz | tar -xJ -C /usr/local --strip-components=1
+          node --version
+          npm --version
 
       - name: Install dependencies
         run: npm ci
