@@ -24,6 +24,7 @@ public:
 
 private:
     static constexpr const char* deviceNamePrefix_ = "MoonController";
+    static constexpr unsigned long reconnectRetryIntervalMs_ = 30000UL;
 
     // Station hostname (shown in router client lists) and the setup AP's SSID, both derived from
     // this chip's MAC so every physical device gets a stable, unique name with no extra storage -
@@ -32,6 +33,8 @@ private:
     char apName_[32]{};
 
     WiFiManager wifiManager_;
+    bool wasConnected_ = false;
+    unsigned long lastReconnectAttemptAt_ = 0;
 };
 
 #endif //THEMOONFARM_WIFIPROVISIONING_H

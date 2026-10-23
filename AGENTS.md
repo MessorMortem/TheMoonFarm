@@ -725,6 +725,23 @@ touching the code.
     session accepts exactly one message type, `auth`; everything else - wrong token, wrong type, malformed JSON -
     returns `ESP_FAIL` from the handler, which `esp_http_server` treats as "close this socket" (see "Secure
     Channel").
+  - Session-table robustness (all of it exists because of real "can't reconnect after restarting the app" failures):
+    every WS upgrade claims a *fresh* slot (`allocateSession_()` first forgets any entry with the same fd — the OS
+    reuses fd numbers at once, and a leftover `authenticated=true` entry used to answer the new client's `auth` with
+    `unknown_type` and never send a state); a full table evicts the oldest entry instead of refusing the new client;
+    `lru_purge_enable` + `send_wait_timeout = 2` keep half-open sockets of vanished clients from filling the 4 slots
+    or stalling the single server task; the 1 s reconcile + broadcast runs *on the server task* via one queued work
+    item (`maintenanceWork_`, at most one in flight), so `sessions_` is only ever touched from that task; the
+    broadcast only sends to sockets `httpd_ws_get_fd_info()` reports as an *established* WebSocket and drops stale
+    entries otherwise (a closed client's entry keeps `authenticated=true` and the OS reuses its fd at once — without
+    this check the broadcast injected a frame into the *next* connection's TLS/upgrade, so every second rapid
+    reconnect failed with "did not receive a valid HTTP response"); a failed broadcast send only releases the entry,
+    never `httpd_sess_trigger_close(fd)` (a late close by fd number kills whoever got that fd next). `init()` is idempotent (the Wi-Fi reconnect path calls it again — it used to
+    restart the server on the already-bound port and kill it for good) and `loop()` retries a failed start every 10 s.
+  - `WifiProvisioning::process()` disables Wi-Fi modem sleep (latency/dropped mDNS) on every (re)connect, closes the
+    setup portal if the station connects on its own, and retries the saved network every 30 s while disconnected and
+    nobody is using the portal (otherwise a boot while the router is still down leaves the device in portal mode
+    until reboot).
   - Once authenticated, sends the initial `"state"` snapshot, then dispatches `write_setting`/`clear_errors`/`ping`/
     `get_history` the same as before (`get_history` is paged, at most 64 records per reply, so its JSON never needs
     more than a few tens of KB of heap; see "History Log") (`applySettingByKeyValue()` in `src/app/SettingsWriter.*`, `ErrorLog.h` helpers). Replies use

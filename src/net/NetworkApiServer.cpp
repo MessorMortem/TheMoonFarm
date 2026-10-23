@@ -75,6 +75,14 @@ NetworkApiServer::NetworkApiServer(FarmState& farmState, HistoryStore& historySt
 }
 
 void NetworkApiServer::init(const char* hostname) {
+    hostname_ = hostname;
+    lastStartAttemptAt_ = millis();
+    if (server_ != nullptr) {
+        // Already serving (Wi-Fi dropped and came back). Only make sure mDNS is up.
+        startMdns_();
+        return;
+    }
+
     uint8_t token[authTokenSize];
     const bool tokenOk = RuntimeSecrets::loadNetworkApiAuthToken(token);
     const size_t certLen = RuntimeSecrets::loadNetworkApiCert(cert_, sizeof(cert_));
@@ -82,6 +90,7 @@ void NetworkApiServer::init(const char* hostname) {
 
     if (!tokenOk || certLen == 0 || keyLen == 0) {
         Serial.println(F("NETWORK API SECRETS NOT FOUND - WSS SERVER NOT STARTED"));
+        secretsMissing_ = true;
         return;
     }
 
@@ -90,6 +99,11 @@ void NetworkApiServer::init(const char* hostname) {
 
     httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
     config.httpd.max_open_sockets = maxClientSessions;
+    // A client that vanishes without closing (app killed, laptop slept, Wi-Fi switched) leaves a half-open socket
+    // that keeps its slot. Without purging, a few of those fill every slot and new connections are refused/hang.
+    config.httpd.lru_purge_enable = true;
+    // The server is a single task: one send to a dead peer blocks every other client for this long (default 5 s).
+    config.httpd.send_wait_timeout = 2;
     // Keep the TLS handshake (software ECC, ~0.8 s of CPU) off the core running loop() (core 1): with the
     // default tskNO_AFFINITY the higher-priority server task starved farm control/UI for the whole handshake.
     config.httpd.core_id = 0;
@@ -113,9 +127,16 @@ void NetworkApiServer::init(const char* hostname) {
     httpd_register_uri_handler(server_, &wsUri);
 
     Serial.println(F("NETWORK API WSS SERVER STARTED"));
+    startMdns_();
+}
 
-    if (MDNS.begin(hostname)) {
+void NetworkApiServer::startMdns_() {
+    if (mdnsStarted_ || hostname_ == nullptr) {
+        return;
+    }
+    if (MDNS.begin(hostname_)) {
         MDNS.addService("wss", "tcp", 443);
+        mdnsStarted_ = true;
         Serial.println(F("MDNS STARTED"));
     } else {
         Serial.println(F("MDNS START FAILED"));
@@ -123,16 +144,22 @@ void NetworkApiServer::init(const char* hostname) {
 }
 
 void NetworkApiServer::loop() {
+    const unsigned long now = millis();
+
     if (server_ == nullptr) {
+        // Start failed (e.g. low heap right after a reconnect): try again instead of staying dead until reboot.
+        if (!secretsMissing_ && now - lastStartAttemptAt_ >= serverRetryIntervalMs) {
+            init(hostname_);
+        }
         return;
     }
 
-    const unsigned long now = millis();
-    expireStaleAuth_(now);
-
-    if (now - lastBroadcastAt_ >= stateBroadcastIntervalMs) {
+    if (!workPending_ && now - lastBroadcastAt_ >= stateBroadcastIntervalMs) {
         lastBroadcastAt_ = now;
-        httpd_queue_work(server_, broadcastWork_, this);
+        workPending_ = true;
+        if (httpd_queue_work(server_, maintenanceWork_, this) != ESP_OK) {
+            workPending_ = false;
+        }
     }
 }
 
@@ -145,11 +172,11 @@ esp_err_t NetworkApiServer::handleWsRequest_(httpd_req_t* req) {
     const int sockfd = httpd_req_to_sockfd(req);
 
     if (req->method == HTTP_GET) {
-        // Initial WS upgrade handshake - nothing to receive yet, just claim a session slot.
-        if (self->findSession_(sockfd) == nullptr && self->allocateSession_(sockfd) == nullptr) {
-            return ESP_FAIL;
-        }
-        return ESP_OK;
+        // Initial WS upgrade handshake - nothing to receive yet, just claim a fresh session slot. Always a *fresh*
+        // one: the OS reuses socket numbers at once, and a leftover entry for the same fd (not yet reconciled)
+        // used to hand the new client the previous client's `authenticated` flag, so its `auth` was answered
+        // with `unknown_type` and it never received a state.
+        return self->allocateSession_(sockfd) != nullptr ? ESP_OK : ESP_FAIL;
     }
 
     ClientSession* session = self->findSession_(sockfd);
@@ -186,10 +213,14 @@ esp_err_t NetworkApiServer::handleWsRequest_(httpd_req_t* req) {
     return keepOpen ? ESP_OK : ESP_FAIL;
 }
 
-void NetworkApiServer::broadcastWork_(void* arg) {
+void NetworkApiServer::maintenanceWork_(void* arg) {
     NetworkApiServer* self = static_cast<NetworkApiServer*>(arg);
     if (self != nullptr && self->server_ != nullptr) {
+        self->maintainSessions_(millis());
         self->broadcastState_();
+    }
+    if (self != nullptr) {
+        self->workPending_ = false;
     }
 }
 
@@ -427,13 +458,34 @@ void NetworkApiServer::sendState_(httpd_req_t* req) {
 }
 
 void NetworkApiServer::broadcastState_() {
+    bool anyAuthenticated = false;
+    for (uint8_t i = 0; i < maxClientSessions; ++i) {
+        anyAuthenticated = anyAuthenticated || (sessions_[i].inUse && sessions_[i].authenticated);
+    }
+    if (!anyAuthenticated) {
+        return;
+    }
+
     JsonDocument doc;
     buildStatePayload_(doc);
 
     for (uint8_t i = 0; i < maxClientSessions; ++i) {
         const ClientSession& session = sessions_[i];
-        if (session.inUse && session.authenticated) {
-            sendJsonAsync_(session.sockfd, doc);
+        if (!session.inUse || !session.authenticated) {
+            continue;
+        }
+        if (!isEstablishedWebSocket_(session.sockfd)) {
+            // Stale entry: its client closed and the OS already gave the fd to a new connection that has not
+            // finished its WebSocket upgrade. Sending to it would inject a frame into that handshake.
+            releaseSession_(session.sockfd);
+            continue;
+        }
+        if (sendJsonAsync_(session.sockfd, doc) != ESP_OK) {
+            // Send failed or timed out: the peer is gone (or hopelessly stalled). Stop broadcasting to it (it would
+            // cost a send timeout every second) but do NOT trigger_close the fd: the client has usually closed
+            // already and the OS hands the same fd number to the very next connection, which a late close would
+            // then kill. httpd/LRU purge reclaims the dead socket itself.
+            releaseSession_(session.sockfd);
         }
     }
 }
@@ -450,7 +502,7 @@ void NetworkApiServer::sendJson_(httpd_req_t* req, const JsonDocument& doc) cons
     httpd_ws_send_frame(req, &frame);
 }
 
-void NetworkApiServer::sendJsonAsync_(const int sockfd, const JsonDocument& doc) const {
+esp_err_t NetworkApiServer::sendJsonAsync_(const int sockfd, const JsonDocument& doc) const {
     String output;
     serializeJson(doc, output);
 
@@ -459,10 +511,10 @@ void NetworkApiServer::sendJsonAsync_(const int sockfd, const JsonDocument& doc)
     frame.type = HTTPD_WS_TYPE_TEXT;
     frame.payload = reinterpret_cast<uint8_t*>(const_cast<char*>(output.c_str()));
     frame.len = output.length();
-    httpd_ws_send_frame_async(server_, sockfd, &frame);
+    return httpd_ws_send_frame_async(server_, sockfd, &frame);
 }
 
-void NetworkApiServer::expireStaleAuth_(const unsigned long now) {
+void NetworkApiServer::maintainSessions_(const unsigned long now) {
     size_t fdCount = maxClientSessions;
     int fds[maxClientSessions];
     if (httpd_get_client_list(server_, &fdCount, fds) != ESP_OK) {
@@ -483,14 +535,13 @@ void NetworkApiServer::expireStaleAuth_(const unsigned long now) {
             }
         }
 
-        if (!stillOpen) {
+        if (!stillOpen || !isEstablishedWebSocket_(session.sockfd)) {
             session = ClientSession{};
             continue;
         }
 
         if (!session.authenticated && now - session.connectedAtMs >= authTimeoutMs) {
-            httpd_sess_trigger_close(server_, session.sockfd);
-            session = ClientSession{};
+            dropSession_(session.sockfd);
         }
     }
 }
@@ -505,16 +556,47 @@ NetworkApiServer::ClientSession* NetworkApiServer::findSession_(const int sockfd
 }
 
 NetworkApiServer::ClientSession* NetworkApiServer::allocateSession_(const int sockfd) {
+    // Any entry still carrying this fd belongs to a connection that is gone: forget it.
+    releaseSession_(sockfd);
+
+    ClientSession* slot = nullptr;
     for (uint8_t i = 0; i < maxClientSessions; ++i) {
         if (!sessions_[i].inUse) {
-            sessions_[i] = ClientSession{};
-            sessions_[i].inUse = true;
-            sessions_[i].sockfd = sockfd;
-            sessions_[i].connectedAtMs = millis();
-            return &sessions_[i];
+            slot = &sessions_[i];
+            break;
         }
     }
-    return nullptr;
+
+    if (slot == nullptr) {
+        // Table full (typically half-open ghosts of clients that vanished): evict the oldest one rather than
+        // refusing the new, live client. Unauthenticated entries go first.
+        const unsigned long now = millis();
+        unsigned long bestScore = 0;
+        for (uint8_t i = 0; i < maxClientSessions; ++i) {
+            const unsigned long age = now - sessions_[i].connectedAtMs;
+            const unsigned long score = age + (sessions_[i].authenticated ? 0UL : 0x40000000UL);
+            if (slot == nullptr || score > bestScore) {
+                slot = &sessions_[i];
+                bestScore = score;
+            }
+        }
+        httpd_sess_trigger_close(server_, slot->sockfd);
+    }
+
+    *slot = ClientSession{};
+    slot->inUse = true;
+    slot->sockfd = sockfd;
+    slot->connectedAtMs = millis();
+    return slot;
+}
+
+bool NetworkApiServer::isEstablishedWebSocket_(const int sockfd) const {
+    return httpd_ws_get_fd_info(server_, sockfd) == HTTPD_WS_CLIENT_WEBSOCKET;
+}
+
+void NetworkApiServer::dropSession_(const int sockfd) {
+    httpd_sess_trigger_close(server_, sockfd);
+    releaseSession_(sockfd);
 }
 
 void NetworkApiServer::releaseSession_(const int sockfd) {

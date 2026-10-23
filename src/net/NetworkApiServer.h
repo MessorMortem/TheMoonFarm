@@ -19,6 +19,8 @@ class NetworkApiServer {
 public:
     NetworkApiServer(FarmState& farmState, HistoryStore& historyStore);
 
+    // Idempotent: a no-op while the server is already running (Wi-Fi reconnects call this again - restarting
+    // the server on a port that is already bound used to kill it for good). If the start fails, loop() retries.
     // hostname (e.g. "MoonController-F53A68", no ".local" suffix - see WifiProvisioning::deviceName())
     // is advertised via mDNS once the server starts, so trusted clients can reach it as
     // "<hostname>.local" instead of needing to know its IP.
@@ -29,6 +31,7 @@ private:
     static constexpr uint8_t maxClientSessions = 4;
     static constexpr size_t authTokenSize = 32;
     static constexpr unsigned long authTimeoutMs = 5000UL;
+    static constexpr unsigned long serverRetryIntervalMs = 10000UL;
     static constexpr size_t maxIncomingFrameLen = 512;
     static constexpr size_t certBufferSize = 1024;
     static constexpr size_t privateKeyBufferSize = 1024;
@@ -41,7 +44,9 @@ private:
     };
 
     static esp_err_t handleWsRequest_(httpd_req_t* req);
-    static void broadcastWork_(void* arg);
+    // Runs on the HTTPS server task (queued from loop()): session reconciliation + the periodic broadcast.
+    // Keeping every access to sessions_ on that one task (handlers, this work item) avoids any locking.
+    static void maintenanceWork_(void* arg);
 
     // Both return false if the connection should be closed (auth failure) - handleWsRequest_ maps that
     // to ESP_FAIL, which esp_http_server treats as "close this socket".
@@ -63,8 +68,11 @@ private:
     void sendState_(httpd_req_t* req);
     void broadcastState_();
     void sendJson_(httpd_req_t* req, const JsonDocument& doc) const;
-    void sendJsonAsync_(int sockfd, const JsonDocument& doc) const;
-    void expireStaleAuth_(unsigned long now);
+    esp_err_t sendJsonAsync_(int sockfd, const JsonDocument& doc) const;
+    void startMdns_();
+    void maintainSessions_(unsigned long now);
+    void dropSession_(int sockfd);
+    bool isEstablishedWebSocket_(int sockfd) const;
 
     ClientSession* findSession_(int sockfd);
     ClientSession* allocateSession_(int sockfd);
@@ -74,7 +82,14 @@ private:
     FarmState& farm_;
     HistoryStore& history_;
     httpd_handle_t server_ = nullptr;
+    const char* hostname_ = nullptr;
+    bool secretsMissing_ = false;
+    bool mdnsStarted_ = false;
     unsigned long lastBroadcastAt_ = 0;
+    unsigned long lastStartAttemptAt_ = 0;
+    // Set when a maintenance work item is queued, cleared when it finishes: at most one is ever in flight, so a
+    // stalled server task can't pile up queued broadcasts.
+    volatile bool workPending_ = false;
     uint8_t authToken_[authTokenSize] = {0};
     bool authTokenConfigured_ = false;
     ClientSession sessions_[maxClientSessions];
