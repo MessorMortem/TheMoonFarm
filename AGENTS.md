@@ -648,7 +648,13 @@ dump: `loopTask` in `DHT::read` → `expectPulse`, plant sensor on `GPIO25`, aft
 `Dht22::read()` uses a 150 us timeout per pulse and aborts on the first miss, so interrupts are off for at most one
 legitimate frame (~5 ms). Failure kind is kept (`Dht22::lastResult()`: no response / lost mid-frame / checksum) and
 logged to `Serial` on state changes only (`DHT pin N: read failed - ...` / `recovered after N failed reads`) —
-"no response" points at wiring or power, "lost mid-frame" at noise or a marginal contact. Do not reintroduce a
+"no response" points at wiring or power, "lost mid-frame" at noise or a marginal contact. After a failed read the
+driver also samples the idle line: with nothing driving it the pull-up keeps it high, so a **low** line means the
+sensor itself is holding it (`Result::StuckLow`, "latched, needs power cycle") — typically its internal MCU knocked off
+course by a supply glitch such as a relay switching mains. Firmware cannot clear that; only unplugging/re-powering the
+sensor does. To still catch the milder case, every 3rd consecutive failed read (`recoverAfterFails`) uses a much longer
+start pulse (20 ms low, 20 ms settle instead of ~1.1 ms / 1 ms), which sometimes re-syncs a confused sensor. These long
+delays happen before interrupts are disabled, but make that one `read()` take up to ~40 ms. Do not reintroduce a
 blocking, interrupt-disabled wait without a hard upper bound; anything that disables interrupts must stay well under
 the 300 ms interrupt-watchdog limit.
 

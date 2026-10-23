@@ -31,12 +31,20 @@ void Dht22::noteResult_(const Result result) {
 bool Dht22::read(float& humidityPercent, float& temperatureC) {
     uint8_t data[5] = {0, 0, 0, 0, 0};
 
-    // Start signal: line low for >= 1 ms, then released so the pull-up brings it high.
+    // Start signal: line low for >= 1 ms, then released so the pull-up brings it high. After a few failed reads in a
+    // row, use a much longer low pulse and settle time: a sensor whose internal MCU was knocked off course by a supply
+    // glitch (e.g. a relay switching mains) sometimes re-syncs on a long start pulse. It cannot cure a fully latched
+    // sensor, which only a power cycle fixes - see Result::StuckLow.
+    const bool recovering = failStreak_ >= recoverAfterFails && failStreak_ % recoverAfterFails == 0;
     pinMode(pin_, INPUT_PULLUP);
-    delay(1);
+    delay(recovering ? 20 : 1);
     pinMode(pin_, OUTPUT);
     digitalWrite(pin_, LOW);
-    delayMicroseconds(1100);
+    if (recovering) {
+        delay(20);
+    } else {
+        delayMicroseconds(1100);
+    }
     pinMode(pin_, INPUT_PULLUP);
     // Let the line rise and the sensor start answering, so we begin inside its ~80 us low response pulse.
     delayMicroseconds(55);
@@ -63,7 +71,11 @@ bool Dht22::read(float& humidityPercent, float& temperatureC) {
     interrupts();
 
     if (!ok) {
-        noteResult_(answered ? Result::MidFrame : Result::NoResponse);
+        // With nothing driving it the line must idle high (pull-up). Low means the sensor itself is holding it: it is
+        // latched up and needs its power cycled (a reconnect does exactly that); firmware cannot clear it.
+        delayMicroseconds(200);
+        const bool stuckLow = digitalRead(pin_) == LOW;
+        noteResult_(answered ? Result::MidFrame : (stuckLow ? Result::StuckLow : Result::NoResponse));
         return false;
     }
     if (static_cast<uint8_t>(data[0] + data[1] + data[2] + data[3]) != data[4]) {
@@ -87,6 +99,7 @@ const char* Dht22::resultText(const Result result) {
         case Result::NoResponse: return "no response";
         case Result::MidFrame: return "lost mid-frame";
         case Result::Checksum: return "checksum";
+        case Result::StuckLow: return "line held low by sensor (latched, needs power cycle)";
     }
     return "?";
 }

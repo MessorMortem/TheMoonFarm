@@ -14,7 +14,7 @@ public:
 
     // Why the last read failed. NoResponse = the sensor never answered (unplugged / dead / loose wire);
     // MidFrame = it answered and then went silent (noise, marginal contact); Checksum = complete but corrupted frame.
-    enum class Result : uint8_t { Ok, NoResponse, MidFrame, Checksum };
+    enum class Result : uint8_t { Ok, NoResponse, MidFrame, Checksum, StuckLow };
 
     // Returns false on any failure (see lastResult()); outputs are untouched then.
     bool read(float& humidityPercent, float& temperatureC);
@@ -24,6 +24,7 @@ public:
 
 private:
     static constexpr uint16_t pulseTimeoutUs = 150;
+    static constexpr uint16_t recoverAfterFails = 3;
 
     // Busy-waits while the line stays at `level`; returns the elapsed microseconds or -1 on timeout.
     int16_t waitWhile_(bool level) const;
