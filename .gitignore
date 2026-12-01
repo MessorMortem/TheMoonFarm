@@ -9,3 +9,14 @@ __pycache__/
 /secrets_cert.pem
 /secrets_key.pem
 /releases/
+
+/hardware/TheMoonFarm/TheMoonFarm-backups/
+/hardware/TheMoonFarm/.history/
+/hardware/TheMoonFarm/_autosave-*
+/hardware/TheMoonFarm/*.bak
+/hardware/TheMoonFarm/*-bak
+/hardware/TheMoonFarm/*.bck
+/hardware/TheMoonFarm/*.kicad_prl
+/hardware/TheMoonFarm/fp-info-cache
+/hardware/TheMoonFarm/~*.lck
+/hardware/TheMoonFarm/*.lck
